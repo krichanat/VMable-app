@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
-import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
@@ -177,9 +175,6 @@ fun VmOverlay(router: InputRouter, onShowKeyboard: () -> Unit, onExit: () -> Uni
             val paused = rt.phase == VmPhase.PAUSED
             val pause = stringResource(if (paused) R.string.resume else R.string.pause)
             val exit = stringResource(R.string.display_exit)
-            val cast = stringResource(if (router.twoScreens) R.string.display_cast_on else R.string.display_cast)
-            // Android alone may connect a wireless display, so the button leads to its page for that. Some devices have none.
-            val castPage = remember { Intent(Settings.ACTION_CAST_SETTINGS).takeIf { it.resolveActivity(context.packageManager) != null } }
             HorizontalFloatingToolbar(
                 expanded = true,
                 modifier = Modifier.wrapContentSize(),
@@ -194,10 +189,6 @@ fun VmOverlay(router: InputRouter, onShowKeyboard: () -> Unit, onExit: () -> Uni
                     toggleableItem(focus == InputFocus.RELEASED, {
                         if (it) router.setFocus(InputFocus.RELEASED) else toolbar(false, InputFocus.WINDOWS)
                     }, { Icon(Icons.Filled.TouchApp, release) }, release)
-                    if (castPage != null) {
-                        clickableItem({ toolbar(false); runCatching { context.startActivity(castPage) } },
-                            { Icon(if (router.twoScreens) Icons.Filled.CastConnected else Icons.Filled.Cast, cast) }, cast)
-                    }
                     if (!NativeBridge.screenRunning) {
                         clickableItem({ if (paused) app.controller.resume() else app.controller.pause() },
                             { Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, pause) }, pause)

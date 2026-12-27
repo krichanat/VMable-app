@@ -7,9 +7,6 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.vmable.dev.engine.InputConfig
 import com.vmable.dev.engine.NativeBridge
 import com.vmable.dev.linux.LinuxSession
@@ -66,7 +63,7 @@ class InputRouter(private val config: () -> InputConfig) {
     var onToggleCaptureRequest: () -> Unit = {}
 
     /** Android's own pointer stays on the tablet. With a second screen the mouse is captured whenever it moves, so that it reaches both. */
-    var twoScreens by mutableStateOf(false)
+    var twoScreens = false
     var onMouseForTwo: () -> Unit = {}
 
     /**

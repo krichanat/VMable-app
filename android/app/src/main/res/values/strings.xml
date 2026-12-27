@@ -162,8 +162,6 @@
     <string name="display_take_back">Return input to the machine</string>
     <string name="display_fingers_taken">Android used these three fingers for a gesture of its own, such as a screenshot. You can turn it off in Android\'s settings.</string>
     <string name="display_fingers_settings">Settings</string>
-    <string name="display_cast">Cast to a screen</string>
-    <string name="display_cast_on">Cast: second screen connected</string>
     <string name="display_exit">Back to VMable</string>
 
     <!-- Pages, and words that several of them use. -->

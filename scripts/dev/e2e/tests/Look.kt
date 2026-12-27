@@ -152,33 +152,6 @@ class Look(name: String, qualifiers: String) : Shots(name, qualifiers) {
         flowOf(router!!, "_taken").tryEmit(Unit); shot("desktop-fingers")
     }
 
-    /** The cast button: only where Android has a page for it, to which it leads; another icon and name with a second screen. */
-    @Test fun cast() {
-        kotlinx.coroutines.runBlocking { app.repo.load() }
-        app.controller.update { it.copy(vmId = "ubuntu", phase = VmPhase.RUNNING, bridgeConnected = true, guestWidth = 3000, guestHeight = 2120) }
-        val page = android.content.Intent(android.provider.Settings.ACTION_CAST_SETTINGS)
-        fun there(text: Int) = rule.onAllNodes(hasContentDescription(app.getString(text)) or hasText(app.getString(text)))
-        fun toolbar() { rule.onNodeWithContentDescription(app.getString(R.string.display_controls)).performClick(); settle() }
-        fun menu() = rule.onAllNodes(hasContentDescription("More options") or hasContentDescription("ตัวเลือกเพิ่มเติม")).let { m ->
-            m.fetchSemanticsNodes().indexOfFirst { it.layoutInfo.isPlaced && it.boundsInRoot.width > 20f }.takeIf { it >= 0 }?.let { m[it].performClick(); settle() } }
-        ActivityScenario.launch(com.vmable.dev.ui.display.VmDisplayActivity::class.java).use { settle(); toolbar(); menu(); println("$name without a page: ${there(R.string.display_cast).fetchSemanticsNodes().size} buttons") }
-        Shadows.shadowOf(app.packageManager).apply {
-            val c = android.content.ComponentName("com.android.settings", "com.android.settings.Cast")
-            addActivityIfNotPresent(c); addIntentFilterForActivity(c, android.content.IntentFilter(page.action).apply { addCategory(android.content.Intent.CATEGORY_DEFAULT) })
-        }
-        lateinit var router: com.vmable.dev.input.InputRouter
-        ActivityScenario.launch(com.vmable.dev.ui.display.VmDisplayActivity::class.java).onActivity { a ->
-            router = a.javaClass.getDeclaredField("router").apply { isAccessible = true }.get(a) as com.vmable.dev.input.InputRouter
-        }
-        settle(); toolbar(); shot("cast")
-        router.twoScreens = true; settle(); menu(); shot("cast-on"); println("$name connected: ${there(R.string.display_cast_on).fetchSemanticsNodes().size}")
-        router.twoScreens = false; settle()
-        val buttons = there(R.string.display_cast); val seen = buttons.fetchSemanticsNodes().indexOfFirst { it.layoutInfo.isPlaced && it.boundsInRoot.width > 20f }
-        buttons[seen].performClick(); settle()
-        println("$name leads to: ${Shadows.shadowOf(app).nextStartedActivity?.action}")
-        Assert.assertTrue("the toolbar closes", rule.onAllNodesWithContentDescription(app.getString(R.string.display_exit)).fetchSemanticsNodes().isEmpty())
-    }
-
     /** The zoom on the Camera's picture: at the left of a tablet, below on a phone, in a small window too. Sliding turns the ring. */
     @Test fun camera() {
         File(app.filesDir, "u/.vmable").mkdirs()
