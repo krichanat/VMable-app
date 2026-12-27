@@ -343,7 +343,7 @@ These need a debug build on a device that is connected with `adb`. With more tha
 | `scripts/check-public.py` | Private data, dead links, missing translations, and whether the labels in `skills/` are those of the app |
 | `cd android && ./gradlew :app:testDebugUnitTest` | Finger gestures, typing, squashfs, screen shapes |
 | `scripts/dev/e2e/run.sh desktop` | The app's real code against a real GNOME and real programs, on the PC without a device |
-| `scripts/dev/monitor.sh` | A second monitor for the device, as a window on the PC, over a cable or Wi-Fi. Needs scrcpy |
+| `scripts/dev/monitor.sh` | A second monitor for the device, as a window on the PC, over a cable or Wi-Fi. Needs `ffplay` |
 | `scripts/dev/e2e/run.sh pictures` | Pictures of the app's pages on a tablet and a phone, in Thai and English |
 | `native/tests/` | vmrun, the sandbox and the document portal, run inside Ubuntu |
 | `native/tests/touchpad-test.sh` | The touchpad with the real libinput, on the PC |
