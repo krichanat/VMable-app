@@ -16,6 +16,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.vmable.dev.engine.NativeBridge
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -63,8 +64,14 @@ class SecondScreen(private val activity: Activity, private val changed: (Boolean
         changed(shown != null)
     }
 
-    /** The desktop is in front again. A monitor that came while another app was there has been refused by Android until now. */
-    fun again() { if (shown?.isShowing != true) find()?.let(::show) }
+    /**
+     * The desktop comes to the front. Android refuses a [Presentation] from an app that is not there, and says nothing when it is: at
+     * onResume() it is often too early. So it is asked again, for as long as there is a monitor without our picture, at most 10 seconds.
+     */
+    suspend fun insist() = repeat(20) {
+        delay(500)
+        if (shown?.isShowing != true) find()?.let(::show)
+    }
 
     fun end() = show(null)
 

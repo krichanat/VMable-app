@@ -178,8 +178,11 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
         }
         launch {
             val second = SecondScreen(this@VmDisplayActivity) { router.twoScreens = it; if (!it) captureFor(router.focus.value) }
-            launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { second.again() } }
-            try { second.follow() } finally { second.end() }
+            // Only while the desktop is there: behind another app, the monitor goes back to what Android shows there, a copy of the tablet.
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { second.insist() } }
+                try { second.follow() } finally { second.end() }
+            }
         }
         launch { linux.screens.collect { runCatching { startActivity(it) } } }
         launch(start = CoroutineStart.UNDISPATCHED) { linux.questions.collect { permissions.launch(it.toTypedArray()) } }
