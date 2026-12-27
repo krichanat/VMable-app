@@ -93,9 +93,8 @@ from extensions.gnome.org, always in the newest version, and are updated once a 
 |---|---|
 | OPPO Pad 3 Pro, model **OPD2402** (Snapdragon 8 Gen 3, Android 17) | **Stable**. Main device |
 | Xiaomi Pad 6, model **23043RP34G** (Snapdragon 870, Android 14, Linux 4.19) | **Stable**, once Android's limit on child processes is off (see [Install](#install)). Touch gestures, keyboard, sound, cameras, battery life and long use not tested yet |
-| OPPO Reno 16 5G, model **CPH2865** (global, Snapdragon 7 Gen 4, Android 17) | **Stable**. Long use, heat, sound, cameras and battery life not measured yet. Only this model: the Chinese one has a Mali GPU and has not been tried |
+| OPPO Reno 16 5G, model **CPH2865** (global, Snapdragon 7 Gen 4, Android 17) | **Stable**. Sound and cameras tested. It gets hot. Long use and battery life not measured yet. Only this model: the Chinese one has a Mali GPU and has not been tried |
 | OPPO Pad 3, model **OPD2406** (Dimensity 8350, Mali-G615 MC6, 8 GB, Android 16) | **Experimental: it works, but is not as smooth as it should be yet.** GNOME draws with the Mali; animations still drop frames. See the [test results](#oppo-pad-3-test-results) |
-| OPPO A5 Pro 4G (Snapdragon 6s 4G Gen 1, Adreno 610) | Next to be tested, as the low end. So far only its screen shape was tried, on the tablet |
 
 ### OPPO Pad 3: test results
 
