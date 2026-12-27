@@ -38,6 +38,9 @@
 #include <tuple>
 #include <vector>
 
+#include <sys/system_properties.h>
+
+#include "selfie.h"
 #include "steady.h"
 #include "threads.h"
 #include "vmable-camera.h"
@@ -55,14 +58,19 @@ constexpr float kGlideMs = 30;          // in this time the zoom does two thirds
 constexpr float kSlack = 1.08f, kAhead = 1.5f, kFar = 5;     // but not so far that there is nothing left of the picture
 constexpr float kFastest = 0.45f;       // doublings from one picture to the next, at 30 a second
 // ns; so long at most the old lens's picture stays while the new one is compared with it. The first time there is nothing else to go by.
-constexpr int64_t kWaitsLooks = 50000000, kWaits = 120000000, kWaitsFirst = 350000000;
+constexpr int64_t kWaitsLooks = 70000000, kWaits = 120000000, kWaitsFirst = 350000000;
 constexpr int64_t kEarly = 400000000;   // ns; and so long while the zoom that is shown has not got to where the camera is already
 constexpr int64_t kFades = 120000000;   // ns; so long the old lens's picture takes to go away
 constexpr int64_t kTones = 900000000;   // ns; and so long the main lens's colours take to become its own again
-// From here on it is always the telephoto lens, also in the dark and up close, where Android would take the main one and enlarge that.
+// From here on it is always the telephoto lens, also in the dark and up close, where Android would take the main one and enlarge that. If
+// Android has taken it by itself, that is left alone: asking for the same lens in another way would only move the picture a little.
 constexpr float kForced = 5, kForcedUntil = 4.8f;
 constexpr int64_t kForcedMs = 1500;     // if no picture has come by then, it does not work like that on this device
-constexpr float kFarthest = 200;
+constexpr int64_t kPatience = 450;      // ms; so long Android may take to choose it
+constexpr float kFarthest = 500;
+// Before the first picture is shown, the telephoto lens is on for a moment: only then the lenses lie as they do from then on, and what
+// they see is compared. So many ms at most for the way there, and for the way back.
+constexpr int64_t kTunesIn = 1000, kTunesBack = 900;
 constexpr float kArea = 0.15f;      // where it looks when it is told a point, of the picture's width and height: as CameraX does
 // The pictures that a photo is improved with: two thirds of a second. A photo is there before that has passed.
 constexpr size_t kRemembered = 20;
@@ -109,6 +117,7 @@ struct Kind {
     int32_t bright[2] = {0, 0};             // how much darker and brighter than it finds right, in steps
     float brightStep = 0;                   // of so many f-stops
     bool holds = false;                     // it can be told to leave the light as it is
+    float base = 1;                         // what is called that is 1 for Android: selfie.h
 };
 
 // What Android says about a camera. No sizes: it is not one for pictures (or only measures distances).
@@ -222,6 +231,9 @@ std::vector<Kind> find(ACameraManager *m) {
             k.lens = k.mm < mm ? VC_WIDE : VC_TELE;
             found.push_back(std::move(k));
         }
+    char sold[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.vendor.oplus.market.name", sold);
+    for (Kind &k : found) if (k.front && k.physical.empty()) k.base = selfie::least(sold, k.mm), k.zoom[0] *= k.base, k.zoom[1] *= k.base;
     for (const Kind &k : found)
         LOGI("camera %s%s%s: %s, %.0f mm, zoom %.2f to %.1f%s, telephoto %.1f, %d across", k.id.c_str(), k.physical.empty() ? "" : "/", k.physical.c_str(),
              k.front ? "front" : "back", k.mm, k.zoom[0], k.zoom[1], k.quick ? " at once" : "", k.tele, k.pixels);
@@ -623,7 +635,7 @@ public:
     }
     /** The longest time between two pictures since the last call, in ms. */
     float gap() { std::lock_guard lk(mu_); return std::exchange(gap_, 0.f); }
-    /** For a camera that is one lens of another: [name], [times] longer than the main one. */
+    /** Its zoom is counted [times] as large. For a camera that is one lens of another also [name]: so many times longer it is than the main one. */
     void lens(const std::string &name, float times) { std::lock_guard lk(mu_); name_ = name, times_ = times; }
     /** What is said about the pictures of one lens, when the camera was told to use that one. */
     ACameraCaptureSession_logicalCamera_captureCallbacks lensListener() {
@@ -649,7 +661,7 @@ private:
     float times_ = 1;
     bool said_ = false;
     void addOwn(Shot s) {
-        { std::lock_guard lk(mu_); if (!name_.empty()) s.lens = name_ + '!', s.zoom *= times_; }
+        { std::lock_guard lk(mu_); if (!name_.empty()) s.lens = name_ + '!'; s.zoom *= times_; }
         add(std::move(s));
     }
     void addLens(Shot s, size_t n, const char **ids, const ACameraMetadata **all) {
@@ -760,10 +772,15 @@ public:
     camera::Lens lens() const {
         unsigned shapes = 0;
         for (const Size &s : kind_.sizes) shapes |= 1u << s.shape;
-        return {kind_.zoom[0], kind_.zoom[1], goal_, shapes, kind_.tele, tele_, kind_.focuses || kind_.meters, kind_.bright[0], kind_.bright[1], kind_.brightStep, !kind_.front};
+        return {kind_.zoom[0], kind_.zoom[1], wished(), shapes, kind_.tele, tele_, kind_.focuses || kind_.meters, kind_.bright[0], kind_.bright[1], kind_.brightStep, !kind_.front};
     }
     void reshape(int shape) { tell(VC_RESHAPE, shape); }
-    void zoom(float ratio, float aim) { aim_ = std::clamp(aim, kind_.zoom[0], kFarthest), goal_ = std::clamp(ratio, kind_.zoom[0], kFarthest); }
+    void zoom(float ratio, float aim) {
+        ratio = std::clamp(ratio, kind_.zoom[0], kFarthest), aim = std::clamp(aim, kind_.zoom[0], kFarthest);
+        std::lock_guard lk(tuneMu_);
+        if (tuning_ != Tuning::No) wish_ = ratio, wishAim_ = aim;
+        else aim_ = aim, goal_ = ratio;
+    }
 
     /** What is at [u], [v] of the upright picture, 0 to 1, is to be sharp and well lit. Less than 0: the camera looks for that itself again. */
     void focus(float u, float v) {
@@ -835,7 +852,7 @@ public:
             shut();
             due_ = now() + kRetryMs;
         }
-        if (!wanted_ && now() >= due_) goal_ = aim_ = 1;       // not when it only changes its size
+        if (!wanted_ && now() >= due_) goal_ = aim_ = home();       // not when it only changes its size
         if (device_ && ((!wanted_ && now() >= due_) || (wanted_ && (size_.width != open_.width || size_.height != open_.height)))) shut();
         // The telephoto lens alone did not come: it is tried as a camera of its own, or else Android chooses, as before.
         if (on() && forcedDue_ > 0 && now() >= forcedDue_) {
@@ -879,9 +896,32 @@ private:
     Size size_{};               // what the program wants
     int64_t due_ = 0;
     int said_ = ACAMERA_OK;
-    std::atomic<float> goal_{1};        // the zoom as it should be
-    std::atomic<float> aim_{1};         // where that is on its way to
-    std::atomic<float> shown_{1};       // as it is seen now
+    /** Where it begins: with all that a wide front camera sees. */
+    float home() const { return std::min(1.f, kind_.base); }
+    std::atomic<float> goal_{home()};   // the zoom as it should be
+    std::atomic<float> aim_{home()};    // where that is on its way to
+    std::atomic<float> shown_{home()};  // as it is seen now
+    // Nothing is shown yet: see kTunesIn. What the user wants meanwhile is for afterwards.
+    enum class Tuning { No, In, Back };
+    mutable std::mutex tuneMu_;
+    std::atomic<Tuning> tuning_{Tuning::No};
+    float wish_ = 1, wishAim_ = 1;
+    int64_t tuneBegan_ = 0;             // now(), at the first picture of each way
+    int tuned_ = 0;                     // pictures that were as wanted
+    float wished() const { std::lock_guard lk(tuneMu_); return tuning_ == Tuning::No ? goal_.load() : wish_; }
+    /** After each picture that comes before the first one that is shown. [there]: of the telephoto lens on the way in, of the main one, not enlarged, on the way back. */
+    void tune(bool there) {
+        std::lock_guard lk(tuneMu_);
+        const int64_t t = now();
+        if (!tuneBegan_) tuneBegan_ = t;
+        tuned_ = there ? tuned_ + 1 : 0;
+        const bool in = tuning_ == Tuning::In;
+        if (tuned_ < (in ? 5 : 3) && t - tuneBegan_ < (in ? kTunesIn : kTunesBack)) return;
+        if (in) goal_ = aim_ = 1, tuning_ = Tuning::Back;
+        else goal_ = wish_, aim_ = wishAim_, tuning_ = Tuning::No;
+        LOGI("%s camera: %s after %lld ms%s", name(), in ? "the telephoto lens was on" : "the main lens is back", (long long)(t - tuneBegan_), tuned_ ? "" : ", it did not come");
+        tuneBegan_ = tuned_ = 0;
+    }
     // Only picture() uses these. Of the last picture that was shown:
     int64_t shownAt_ = 0;               // the camera's time
     float shownFor_ = 0;                // ms since the one before
@@ -913,6 +953,7 @@ private:
     bool alone_ = false;                // and it is open as a camera of its own
     bool came_ = false;                 // its pictures have come
     std::atomic<int64_t> forcedDue_{0};
+    std::atomic<int64_t> lacks_{0};     // since when, now(), it should be the telephoto lens and Android takes another; 0: that is not so
     std::atomic<bool> tele_{false};     // the telephoto lens is on
     float worst_ = 0, gap_ = 0, work_ = 0;      // while it zooms: the largest step in doublings, the longest time between two pictures, and for one
     int moved_ = 0, unsaid_ = 0;
@@ -935,7 +976,10 @@ private:
     /** From kForced on, the telephoto lens and no other. */
     bool forces() const {
         const float to = std::max(goal_.load(), aim_.load());
-        return !kind_.strong.empty() && way_ != Forced::No && to >= (direct_ || alone_ ? kForcedUntil : kForced) && to < kind_.until;
+        if (kind_.strong.empty() || way_ == Forced::No || to >= kind_.until) return false;
+        if (direct_ || alone_) return to >= kForcedUntil;
+        const int64_t since = lacks_;
+        return to >= kForced && since && now() - since >= kPatience;
     }
     static bool same(float a, float b) { return std::abs(std::log2(a / b)) < 0.004f; }
     bool due(float to) const { return !same(told_, to) || (direct_ && toldAlone_ != gAlone) || (way_ == Forced::Stream && strongTarget_ && forces() != direct_); }
@@ -1005,7 +1049,7 @@ private:
     bool counted_ = false;
 
     /** What the camera has to be told for that zoom. */
-    float asked(float zoom) const { return alone_ || (direct_ && gAlone == 2) ? std::max(1.f, zoom / kind_.reach.at(kind_.strong)) : direct_ ? std::min(zoom / less_, kind_.zoom[1]) : zoom; }
+    float asked(float zoom) const { return alone_ || (direct_ && gAlone == 2) ? std::max(1.f, zoom / kind_.reach.at(kind_.strong)) : direct_ ? std::min(zoom / less_, kind_.zoom[1]) : zoom / kind_.base; }
     /** What was learnt from the telephoto lens when Android chose it holds for it alone too. Not while it is on: the picture would jump. Holds rigMu_. */
     void lessens() {
         if (kind_.strong.empty() || direct_) return;
@@ -1102,7 +1146,8 @@ private:
         if (!strong && !direct_) came_ = false;
         if (strong ? !direct_ && !came_ : direct_ && came_) { AImage_delete(i); return; }
         if (wanted_) {
-            Buffer *b = std::find_if(buffers_, std::end(buffers_), [&](const Buffer &b) { return b.free && b.size >= vc_bytes(open_.width, open_.height); });
+            const bool hides = tuning_ != Tuning::No;
+            Buffer *b = hides ? std::end(buffers_) : std::find_if(buffers_, std::end(buffers_), [&](const Buffer &b) { return b.free && b.size >= vc_bytes(open_.width, open_.height); });
             int64_t time = 0;
             Shot s;
             AImage_getTimestamp(i, &time);
@@ -1116,7 +1161,7 @@ private:
             if (lays && held_ && s.lens != lens_ && !(match_ && match_->lens == s.lens)) match(i, s, time);
             if (match_ && match_->lens != s.lens) match_.reset();       // Android has gone back to the other one
             bool early = false;
-            const bool compares = match_ && !match_->done && time - match_->since < (!match_->known ? kWaitsFirst : goal_ < shown_ / 1.01f || match_->sure ? (match_->looked ? 0 : kWaitsLooks) : kWaits);     // the longer lens has nothing for zooming out; and what is known well need not be measured first
+            const bool compares = match_ && !match_->done && time - match_->since < (!match_->known ? kWaitsFirst : goal_ < shown_ / 1.01f || match_->sure || (match_->looked && match_->quick.good) ? (match_->looked ? 0 : kWaitsLooks) : kWaits);     // the longer lens has nothing for zooming out; and what is known well need not be measured first
             const float zoom = step(time, compares ? heldZoom_ : s.zoom, early);
             const bool waits = held_ && (compares || early);
             if (lays) { std::lock_guard rk(rigMu_); rig_.near(s.near), rig_.pass(shownFor_); }
@@ -1132,9 +1177,18 @@ private:
             if (old_ && !waits && !fade(b == std::end(buffers_) ? nullptr : b->at, s.lens, zoom, time)) AImage_delete(old_), old_ = nullptr;
             if (!waits && !kind_.front && kind_.lenses.size() > 1) {
                 lens_ = s.lens;
-                if (tele_.exchange(tele) != tele) nudge_();
+                if (!hides && tele_.exchange(tele) != tele) nudge_();
+                // Android had its chance to take the telephoto lens.
+                if (tele || std::max(goal_.load(), aim_.load()) < kForced || shown_ < kForced * 0.97f) lacks_ = 0;
+                else if (!lacks_) lacks_ = now();
             }
-            if (b != std::end(buffers_)) {
+            if (hides) {
+                if (!waits) {
+                    std::swap(held_, i);
+                    heldZoom_ = s.zoom, heldLook_ = look, heldNear_ = s.near;
+                }
+                tune(tuning_ == Tuning::In ? tele && !waits : !tele && !waits && zoom < 1.01f && s.zoom < 1.01f);
+            } else if (b != std::end(buffers_)) {
                 b->free = false;
                 taken_++;
                 if (!waits && gSmooth) {        // the lens may change at any time
@@ -1143,7 +1197,7 @@ private:
                 } else if (!waits && held_) drop();
                 const int display = turned_, turn = (kind_.sensor + (kind_.front ? display : 360 - display)) % 360 / 90;
                 gLast = uint64_t(turn) << 32 | open_.width << 16 | open_.height;
-                if (gMemory.on && !waits) gMemory.add(b->at, open_, turn, float(kind_.pixels) * open_.width / open_.fromWidth / zoom * (tele_ ? kind_.tele : 1), zoom < kWide);
+                if (gMemory.on && !waits) gMemory.add(b->at, open_, turn, float(kind_.pixels) * open_.width / open_.fromWidth / zoom * kind_.base * (tele_ ? kind_.tele : 1), zoom < kWide * kind_.base);
                 tell(VC_PICTURE, uint32_t(b - buffers_), vc_picture{uint32_t(turn), 0, nanos()});
             } else {
                 missed_++;
@@ -1151,7 +1205,7 @@ private:
             }
             if (due(order())) nudge_();
             // Ubuntu's programs did not give the buffers back in time: it is they, or the memory, that are slow.
-            if ((taken_ + missed_) % 300 == 0) {
+            if (!hides && (taken_ + missed_) % 300 == 0) {
                 if (missed_ - missedBefore_ > 15) LOGI("%s camera: %u of the last 300 pictures missed", name(), missed_ - missedBefore_);
                 missedBefore_ = missed_;
             }
@@ -1232,6 +1286,8 @@ private:
         bool awake = false;         // the telephoto lens has been on before
         int64_t since = 0;
         align::Fit first{}, fit{};
+        std::vector<align::Fit> ways;       // all that it can be, by what is known
+        align::Fit quick{};                 // the best of them
         Dots none;
         burst::Plane before2, after2;       // the same, if the new one's zoom is [other]
         float other = 0;
@@ -1252,8 +1308,14 @@ private:
             m->awake = rig_.awake();
             m->near = rig_.main(lens_) ? heldNear_ : s.near;
             const align::Pose a = rig_.pose(lens_, cuts), b = rig_.pose(s.lens, cuts);
-            const align::Sim there = b.sim.after(a.sim.inverse()).after(align::Sim{m->drawn.turn, m->drawn.shift}.times(1 / heldZoom_)).times(m->zoom);
-            m->first.turn = there.turn, m->first.shift = there.shift;
+            auto way = [&](const align::Pose &a, const align::Pose &b) {
+                const align::Sim there = b.sim.after(a.sim.inverse()).after(align::Sim{m->drawn.turn, m->drawn.shift}.times(1 / heldZoom_)).times(m->zoom);
+                align::Fit f;
+                f.turn = there.turn, f.shift = there.shift;
+                return f;
+            };
+            m->first = way(a, b);
+            for (const align::Pose &p : rig_.kinds(lens_, cuts)) for (const align::Pose &q : rig_.kinds(s.lens, cuts)) if (m->ways.size() < 6) m->ways.push_back(way(p, q));
             const auto own = [](const std::string &lens) { return lens.substr(0, lens.find('!')); };
             m->known = (rig_.seen(own(m->from), 1) && rig_.seen(own(m->lens), 1)) || own(m->from) == own(m->lens);
             // A lens alone may have another size than was learnt: that is measured each time.
@@ -1265,9 +1327,11 @@ private:
         match_ = m;
         std::thread([m, nudge = nudge_] {
             const int64_t begun = now();
-            m->firstLook = m->look = alike(m->colours, m->now, m->first);
+            m->quick = align::glance(m->before, m->after, m->ways);
+            const int64_t glanced = now() - begun;
+            m->firstLook = m->look = alike(m->colours, m->now, m->quick.good ? m->quick : m->first);
             m->looked = true;
-            if (m->known) m->fit = align::fit(m->before, m->after, kSmall, 1, m->first);
+            if (m->known) m->fit = align::fit(m->before, m->after, kSmall, 1, m->quick.good ? m->quick : m->first);
             if (!m->fit.good) m->fit = align::fit(m->before, m->after, kSmall, 2);
             if (m->other > 0) {
                 const align::Fit o = m->fit.good && m->fit.share > 0.5f ? align::Fit{} : align::fit(m->before2, m->after2, kSmall, 2);
@@ -1281,19 +1345,30 @@ private:
             LOGI("lens %s to %s at %.2f: %.2f degrees, %.3f in size, shifted by %.2f%% and %.2f%%, bent by %.1f%% at the edge, %.0f%% agrees%s, %lld ms; expected %.2f degrees, %.2f%% and %.2f%%; sharp at %.1f per metre; light 128 to %.0f, colours %.0f and %.0f apart",
                  m->from.c_str(), m->lens.c_str(), m->zoom, std::arg(f.turn) * 57.2958f, std::abs(f.turn), f.shift.real() * 100, f.shift.imag() * 100, f.bend * 25, f.share * 100, f.good ? "" : ", so not used", (long long)(now() - begun),
                  std::arg(m->first.turn) * 57.2958f, m->first.shift.real() * 100, m->first.shift.imag() * 100, m->near, m->look.light[128], m->look.blue[0], m->look.red[0]);
+            LOGI("at a glance, of %zu ways: %.2f degrees, %.3f in size, shifted by %.2f%% and %.2f%%, %.0f%% alike%s, %lld ms", m->ways.size(), std::arg(m->quick.turn) * 57.2958f, std::abs(m->quick.turn),
+                 m->quick.shift.real() * 100, m->quick.shift.imag() * 100, m->quick.share * 100, m->quick.good ? "" : ", so not used", (long long)glanced);
             m->done = true;
         }).detach();
     }
     /** The new lens's pictures are shown from now on. If the search took too long, it is taken that nothing has changed since the last time. */
     void matched(AImage *i, const Shot &s, float zoom, int64_t time) {
         const Match &m = *match_;
-        const bool done = m.done, good = done && m.fit.good;
+        const bool done = m.done, full = done && m.fit.good, glance = !full && m.looked && m.quick.good, good = full || glance;
         std::lock_guard lk(rigMu_);
-        const align::Sim there = good ? align::there(m.drawn, m.drawnAt, m.fit, m.zoom) : align::Sim{};
+        const align::Sim there = good ? align::there(m.drawn, m.drawnAt, full ? m.fit : m.quick, m.zoom) : align::Sim{};
         rig_.change(m.from, m.lens, good ? &there : nullptr, zoom, cut());
         if (done) learn(m, there, zoom), lessens();
+        if (glance) {
+            const float cuts = cut();
+            const bool to = rig_.main(m.from);
+            if (to != rig_.main(m.lens)) {
+                const align::Sim is = to ? there : there.inverse();
+                const std::string &other = to ? m.lens : m.from;
+                rig_.quietly(m.lens, zoom, cuts, [&] { rig_.glimpsed(other, {{is.turn, is.shift / cuts}, rig_.pose(other).bend}); });
+            }
+        }
         look_ = done ? m.look : m.looked ? m.firstLook : look::Look{}, looks_ = true, looksAt_ = time, lookTone_ = tone(i);
-        LOGI("lens %s on at %.2f of %.2f, %.0f ms after its first picture%s", m.lens.c_str(), zoom, goal_.load(), (time - m.since) / 1e6f, good ? "" : done ? ", by what is known" : ", by what is known, before it was measured");
+        LOGI("lens %s on at %.2f of %.2f, %.0f ms after its first picture%s", m.lens.c_str(), zoom, goal_.load(), (time - m.since) / 1e6f, full ? "" : glance ? ", at a glance" : done ? ", by what is known" : ", by what is known, before it was measured");
         if (old_) AImage_delete(old_);
         old_ = std::exchange(held_, nullptr);
         oldZoom_ = heldZoom_, oldLens_ = lens_, oldLook_ = heldLook_, fadesAt_ = time;
@@ -1360,9 +1435,10 @@ private:
         AImageReader_ImageListener onPicture{this, [](void *self, AImageReader *r) { static_cast<Camera *>(self)->picture(r); }};
         ANativeWindow *window = nullptr;
 
-        alone_ = way_ == Forced::Camera && forces();
+        const bool force = forces();
+        alone_ = way_ == Forced::Camera && force;
         direct_ = came_ = false, forcedDue_ = 0;
-        shots_.lens(alone_ ? kind_.strong : "", alone_ ? kind_.reach.at(kind_.strong) : 1);
+        shots_.lens(alone_ ? kind_.strong : "", alone_ ? kind_.reach.at(kind_.strong) : kind_.base);
         if (!kind_.strong.empty()) shots_.strong(kind_.strong, kind_.reach.at(kind_.strong), kind_.strongPixels);
         if (auto r = ACameraManager_openCamera(manager_, (alone_ ? kind_.strong : kind_.id).c_str(), &onDevice, &device_); r != ACAMERA_OK) {
             device_ = nullptr;
@@ -1398,11 +1474,22 @@ private:
             lessForced();
         }
         if (kind_.rate[1]) for (ACaptureRequest *q : {request_, strongRequest_}) if (q) ACaptureRequest_setEntry_i32(q, ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, 2, kind_.rate);
+        {
+            std::lock_guard lk(tuneMu_);
+            if (tuning_ != Tuning::No) goal_ = wish_, aim_ = wishAim_, tuning_ = Tuning::No;        // it was closed before that was over
+            tuneBegan_ = tuned_ = 0;
+            const float from = std::min(1.02f * std::max(gTeleOn.load(), kind_.tele * 1.15f), kind_.zoom[1]);
+            if (several() && !alone_ && kind_.tele > 0 && !kind_.teleLens.empty() && std::max(goal_.load(), aim_.load()) < kind_.tele) {
+                wish_ = goal_, wishAim_ = aim_, tuning_ = Tuning::In;
+                goal_ = aim_ = from;
+            }
+        }
         shown_ = goal_.load();
         const float first = order();
         told_ = first, toldAlone_ = gAlone.load();
         shownAt_ = earlyAt_ = 0, lens_.clear(), match_.reset(), late_.reset(), looks_ = false, moved_ = 0, worst_ = gap_ = 0;
-        direct_ = strongTarget_ && forces();
+        direct_ = strongTarget_ && force;
+        lacks_ = 0;
         if (direct_) forcedDue_ = now() + kForcedMs + 1000;
         const float own = asked(first);
         for (ACaptureRequest *q : {request_, strongRequest_}) {

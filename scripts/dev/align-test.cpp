@@ -2,6 +2,7 @@
 #include <math.h>
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
+#include <chrono>
 #include <cstdio>
 #include <random>
 #include "align.h"
@@ -105,6 +106,25 @@ void keeps() {
     }
 }
 
+/** The lenses of one device lie in one of two ways, and nobody says in which: what was seen just now tells, for all of them. */
+void sides() {
+    auto at = [](float x, float size) { return Pose{{{size, -0.012f}, {x, 0.02f}}, 0}; };
+    Rig r;
+    r.add("2", 1), r.add("4", 3.13f), r.add("3", 0.62f);
+    auto look = [](Rig &r) { for (int i = 0; i < 60; i++) r.near(0.8f); };
+    for (int i = 0; i < 6; i++) for (bool awake : {false, true}) r.learn("4", at(awake ? -0.004f : -0.018f, 0.914f), 0.8f, awake), r.learn("3", at(awake ? 0.f : -0.02f, 1), 0.8f, awake);
+    r.learn("4", at(-0.004f, 0.995f), 0.8f, true);
+    Rig again;
+    again.add("2", 1), again.add("4", 3.13f), again.add("3", 0.62f), again.read(r.write()), look(again);
+    check("sides: before anything is seen", std::abs(again.pose("4").sim.shift.real() + 0.018f) < 1e-3f, again.pose("4").sim.shift.real(), -0.018);
+    check("sides: both sizes are looked for", again.kinds("4").size() == 2, again.kinds("4").size(), 2);
+    again.glimpsed("4", at(-0.0045f, 0.915f));
+    check("sides: a glance is believed", std::abs(again.pose("4").sim.shift.real() + 0.0045f) < 1e-3f, again.pose("4").sim.shift.real(), -0.0045);
+    check("sides: the other lens goes with it", std::abs(again.pose("3").sim.shift.real()) < 1e-3f && again.awake(), again.pose("3").sim.shift.real(), 0);
+    again.learn("4", at(-0.017f, 0.913f), 0.8f);
+    check("sides: and back", std::abs(again.pose("4").sim.shift.real() + 0.018f) < 1.2e-3f && !again.awake(), again.pose("4").sim.shift.real(), -0.018);
+}
+
 int main(int, char **argv) {
     int iw, ih, n;
     unsigned char *in = stbi_load(argv[1], &iw, &ih, &n, 1);
@@ -137,6 +157,16 @@ int main(int, char **argv) {
         const float below = 1.00f, at = 1.03f;
         const Fit f = fit(see(below, 1, {1, 0}, {0, 0}, 1, 1), see(at, at, turn, shift, 0.75f, 1.25f));
         const Point got = f.turn * (below / at);
+        {   // In a hurry, from small pictures, and what is expected is another size, or somewhere else.
+            const Plane a = resize(see(below, 1, {1, 0}, {0, 0}, 1, 1), 640, 360), b = resize(see(at, at, turn, shift, 0.75f, 1.25f), 640, 360);
+            std::vector<Fit> ways(3);
+            ways[0].turn = f.turn * 1.09f, ways[0].shift = shift, ways[1].turn = f.turn * 1.004f, ways[1].shift = shift + Point(-0.021f, 0.017f), ways[2].turn = f.turn * 0.92f;
+            const auto begun = std::chrono::steady_clock::now();
+            const Fit g = glance(a, b, ways);
+            const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - begun).count();
+            check("  at a glance: size, and what is left over of the shift in %", g.good && std::abs(std::abs(g.turn) - std::abs(f.turn)) < 0.008f && std::abs(g.shift - shift) < 0.003f, std::abs(g.turn) - std::abs(f.turn), std::abs(g.shift - shift) * 100);
+            check("  at a glance: alike, ms", g.share > 0.5f, g.share, ms);
+        }
         check("  so much of it agrees", f.good && f.share > 0.6f, f.share, 0.6f);
         check("  degrees: is, measured", std::abs(std::arg(got) - std::arg(turn)) < 0.0012f, c.degrees, std::arg(got) * 180 / float(M_PI));
         check("  size: is, measured", std::abs(std::abs(got) - c.scale) < 0.002f, c.scale, std::abs(got));
@@ -195,6 +225,7 @@ int main(int, char **argv) {
     for (float &v : wall.at) v += noise(r);
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) other.row(y)[x] = one.row(H - 1 - y)[W - 1 - x];
     check("a white wall is refused", !fit(wall, wall).good, 0, 0);
+    check("a white wall is refused at a glance", !glance(resize(wall, 640, 360), resize(wall, 640, 360), {Fit{}}).good, 0, 0);
     // Somebody near stands in front of what is far: seen by a lens beside the first, they have moved by 2.5% of the width more.
     for (float part : {0.3f, 0.45f}) {
         const Point turn = std::polar(1.003f, 0.007f), shift(0.012f, 0.008f), more(0.025f, 0);
@@ -222,7 +253,7 @@ int main(int, char **argv) {
         most = std::max(most, f.share), taken += f.good;
     }
     check("unrelated parts are refused: so many were not, and so much agreed at most", !taken && most < 0.2f, taken, most);
-    rigs(), keeps(), wakes();
+    rigs(), keeps(), wakes(), sides();
     printf("%d bad\n", bad);
     return bad > 0;
 }

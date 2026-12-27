@@ -24,6 +24,7 @@ class ZoomStopsTest {
         val stops = listOf(1f, 2f, 3f, 5f, 10f)
         assertEquals(stops + listOf(20f, 30f, 60f), ringStops(stops, 1f..120f))
         assertEquals(stops + listOf(20f, 30f, 60f, 120f), ringStops(stops, 1f..200f))
+        assertEquals(stops + listOf(20f, 30f, 60f, 120f, 200f), ringStops(stops, 1f..500f))
         assertEquals(stops + listOf(20f, 30f), ringStops(stops, 1f..50f))
         assertEquals(stops + 20f, ringStops(stops, 1f..30f))      // the end's own number is drawn anyway
         assertEquals(stops, ringStops(stops, 1f..10f))
@@ -44,6 +45,18 @@ class ZoomStopsTest {
         assertEquals(10f, far(3.5f, sharp = false))
         assertEquals(120f, far(0f, sharp = false, all = true))
         for (tele in listOf(0f, 3.5f)) for (all in listOf(false, true)) assertEquals(200f, CameraSettings.farthest(tele, sharp = false, far = all, farther = true))
+    }
+
+    @Test fun `the boldest switch wins, for any camera`() {
+        for (tele in listOf(0f, 3.5f)) for (farther in listOf(false, true)) assertEquals(500f, CameraSettings.farthest(tele, sharp = false, far = false, farther = farther, farthest = true))
+        assertEquals(listOf(0.6f, 1f, 2f, 3f, 5f, 10f), zoomStops(0.6f..500f, 0f))       // a wide front camera
+    }
+
+    @Test fun `on a phone held sideways it is at the right, beside the shutter`() {
+        assertEquals(Edge.RIGHT, edgeOf(412, true, 520.dp, 388.dp, 6))
+        assertEquals(Edge.BELOW, edgeOf(412, false, 412.dp, 800.dp, 6))
+        assertEquals(Edge.BELOW, edgeOf(412, true, 520.dp, 200.dp, 6))
+        assertEquals(Edge.LEFT, edgeOf(807, true, 1050.dp, 770.dp, 6))
     }
 
     @Test fun `between two the lower one is chosen`() {

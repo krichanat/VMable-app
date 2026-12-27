@@ -37,6 +37,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SelectableDropdownMenuItem
@@ -86,7 +88,8 @@ import kotlinx.coroutines.flow.collectLatest
  * Zoom and the shape of the picture for GNOME's Camera, on its picture: Material 3's connected button group with one choice, as
  * Google's own camera app has it (ZoomBar and ZoomStateManager in github.com/google/jetpack-camera-app): half a second from one to
  * the other; the chosen one says how far it really is, also between two. A finger that slides over them gets the ring (ZoomRing.kt).
- * The shapes are in Material 3's menu with one choice, beside it. On a tablet it all stands at the left (standsAtSide).
+ * The shapes are in Material 3's menu with one choice, beside it. On a tablet it all stands at the left, and on a phone that is held
+ * sideways at the right, beside the Camera's own buttons (edgeOf).
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -142,11 +145,13 @@ fun CameraBar(cameras: Cameras) {
     with(LocalDensity.current) {
         val width = part(at.width, 2).toDp()
         val height = part(at.height, 3).toDp()
-        val side = standsAtSide(LocalConfiguration.current.smallestScreenWidthDp, width, height, stops.size)
+        val edge = edgeOf(LocalConfiguration.current.smallestScreenWidthDp, !upright, width, height, stops.size)
+        val side = edge.upright
+        val ends = when (edge) { Edge.BELOW -> Alignment.BottomCenter; Edge.LEFT -> Alignment.CenterStart; Edge.RIGHT -> Alignment.CenterEnd }
         Box(Modifier.offset { IntOffset(screen[0] + part(at.left, 2), screen[1] + part(at.top, 3)) }.size(width, height)) {
             AnimatedVisibility(
                 visible = shown,
-                modifier = Modifier.align(if (side) Alignment.CenterStart else Alignment.BottomCenter),
+                modifier = Modifier.align(ends),
                 enter = fadeIn(motion.defaultEffectsSpec()) + scaleIn(motion.defaultSpatialSpec()),
                 exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec()),
             ) {
@@ -158,13 +163,16 @@ fun CameraBar(cameras: Cameras) {
                         if (narrow && !ring.open) ShapeMenu(cameras, upright)
                     }
                     AnimatedContent(
-                        ring.open, Modifier.zoomRing(ring, feel, enabled = stops.size > 1, side), contentAlignment = if (side) Alignment.CenterStart else Alignment.BottomCenter, label = "ring",
+                        ring.open, Modifier.zoomRing(ring, feel, enabled = stops.size > 1, edge), contentAlignment = ends, label = "ring",
                         transitionSpec = {
-                            (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), 0.8f, if (side) TransformOrigin(0f, 0.5f) else TransformOrigin(0.5f, 1f))) togetherWith
+                            (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), 0.8f, when (edge) { Edge.BELOW -> TransformOrigin(0.5f, 1f); Edge.LEFT -> TransformOrigin(0f, 0.5f); Edge.RIGHT -> TransformOrigin(1f, 0.5f) })) togetherWith
                                 fadeOut(motion.fastEffectsSpec())
                         },
                     ) { open ->
-                        if (open) ZoomRing(ring, ratio, fades = goesOn && !side, side = side)
+                        if (open) ZoomRing(ring, ratio, fades = goesOn && !side, edge = edge)
+                        else if (edge == Edge.RIGHT) Box(Modifier.padding(EDGE_MARGIN)) {
+                            EdgeTools(stops, chosen, ratio, height, { cameras.aim.value = it }) { ShapeMenu(cameras, upright, inBar = true, small = true) }
+                        }
                         else if (side) Column(Modifier.padding(SIDE_MARGIN), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SideTools(stops, chosen, ratio, { cameras.aim.value = it }) { ShapeMenu(cameras, upright, inBar = true) }
                         }
@@ -200,6 +208,14 @@ private fun News(busy: Boolean, snackbar: SnackbarHostState) {
 internal fun standsAtSide(smallestScreen: Int, width: Dp, height: Dp, stops: Int): Boolean =
     smallestScreen >= 600 && width >= 360.dp && height >= SIDE_MARGIN * 2 + 16.dp + 48.dp * (stops + 1) + 9.dp     // the toolbar's own edges, its buttons with the shape's, the line between them
 
+/** On a phone that is [wide] now the right thumb is at the shutter, which the Camera has at its right edge there: the zoom comes beside it. */
+internal fun edgeOf(smallestScreen: Int, wide: Boolean, width: Dp, height: Dp, stops: Int): Edge = when {
+    standsAtSide(smallestScreen, width, height, stops) -> Edge.LEFT
+    smallestScreen < 600 && wide && width >= 240.dp && height >= edgeHeight(stops, 32.dp) -> Edge.RIGHT
+    else -> Edge.BELOW
+}
+private fun edgeHeight(stops: Int, each: Dp) = EDGE_MARGIN * 2 + 8.dp + each * (stops + 1)
+
 /** How far up from the corner VMable's own button has to go while the Camera is open on a narrow screen: its own ones are there, and above them the zoom's. */
 @Composable
 internal fun cameraRoom(cameras: Cameras?): Dp {
@@ -218,6 +234,7 @@ internal fun cameraRoom(cameras: Cameras?): Dp {
 private const val RING_MS = 1500L
 private val SIDE_BY_SIDE = 600.dp
 private val SIDE_MARGIN = 24.dp
+private val EDGE_MARGIN = 8.dp
 
 /**
  * The same upright, and the shape's menu in one: Material's vertical floating toolbar, 64 dp wide, with its small icon buttons (40 dp,
@@ -247,6 +264,39 @@ internal fun SideTools(stops: List<Float>, chosen: Int, ratio: Float, choose: (F
             HorizontalDivider(Modifier.padding(vertical = 4.dp).width(24.dp).align(Alignment.CenterHorizontally))
         }
         more()
+    }
+}
+
+/**
+ * The same for a phone, whose picture is low then: Material's extra small icon buttons (32 dp), as far apart as there is room for up
+ * to the 48 dp of a finger, and the surface that is behind them no wider than they need. The most is at the top, as on the ring.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun EdgeTools(stops: List<Float>, chosen: Int, ratio: Float, height: Dp, choose: (Float) -> Unit, more: @Composable () -> Unit) {
+    val colours = MaterialTheme.colorScheme
+    val each = ((height - edgeHeight(stops.size, 0.dp)) / (stops.size + 1)).coerceIn(32.dp, 40.dp)
+    Surface(shape = CircleShape, color = colours.surfaceContainer.copy(alpha = 0.72f), contentColor = colours.onSurface) {
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Column(Modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(40.dp, each), Alignment.Center) { more() }
+                if (stops.size > 1) Column(Modifier.selectableGroup()) {
+                    for (i in stops.indices.reversed()) {
+                        val name = stringResource(R.string.camera_zoom, number(stops[i]))
+                        FilledTonalIconToggleButton(
+                            checked = i == chosen,
+                            onCheckedChange = { choose(stops[i]) },
+                            shapes = IconButtonDefaults.toggleableShapes(checkedShape = IconButtonDefaults.extraSmallRoundShape),
+                            colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+                                containerColor = Color.Transparent, contentColor = colours.onSurfaceVariant,
+                                checkedContainerColor = colours.secondaryContainer, checkedContentColor = colours.onSecondaryContainer,
+                            ),
+                            modifier = Modifier.size(40.dp, each).semantics { role = Role.RadioButton; contentDescription = name },
+                        ) { Text(if (i == chosen) "${number(ratio)}×" else number(stops[i]), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -287,7 +337,7 @@ private fun Sharpening() {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ShapeMenu(cameras: Cameras, upright: Boolean, inBar: Boolean = false) {
+private fun ShapeMenu(cameras: Cameras, upright: Boolean, inBar: Boolean = false, small: Boolean = false) {
     val shapes by cameras.shapes.collectAsStateWithLifecycle()
     val shape by cameras.shape.collectAsStateWithLifecycle()
     val recording by cameras.recording.collectAsStateWithLifecycle()
@@ -296,8 +346,8 @@ private fun ShapeMenu(cameras: Cameras, upright: Boolean, inBar: Boolean = false
     val name = stringResource(R.string.camera_shape, shape.name(upright))
     Box {
         val height = ButtonDefaults.ExtraSmallContainerHeight
-        if (inBar) IconButton({ open = true }, shapes = IconButtonDefaults.shapes(), enabled = !recording, modifier = Modifier.semantics { contentDescription = name }) {
-            Text(shape.name(upright), style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+        if (inBar) IconButton({ open = true }, shapes = IconButtonDefaults.shapes(), enabled = !recording, modifier = (if (small) Modifier.fillMaxSize() else Modifier).semantics { contentDescription = name }) {
+            Text(shape.name(upright), style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
         } else FilledTonalButton(
             { open = true }, enabled = !recording, shapes = ButtonDefaults.shapesFor(height), contentPadding = ButtonDefaults.contentPaddingFor(height),
             modifier = Modifier.height(height).semantics { contentDescription = name },
@@ -335,7 +385,7 @@ internal fun zoomStops(range: ClosedFloatingPointRange<Float>, tele: Float): Lis
 
 /** What the ring has a mark with a number for: the buttons', and further ones for those that zoom beyond them. */
 internal fun ringStops(stops: List<Float>, range: ClosedFloatingPointRange<Float>): List<Float> =
-    stops + listOf(20f, 30f, 60f, 120f).filter { it > stops.last() && it * 1.15f < range.endInclusive }      // the end has its own
+    stops + listOf(20f, 30f, 60f, 120f, 200f).filter { it > stops.last() && it * 1.15f < range.endInclusive }      // the end has its own
 
 /** The button of the telephoto lens, if it has one. */
 internal fun teleStop(tele: Float): Float? = tele.takeIf { it > 2.5f && it < 4.6f }?.let { tenths(it) / 10f }

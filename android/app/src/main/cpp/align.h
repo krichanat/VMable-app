@@ -209,6 +209,81 @@ struct Sim {
 };
 inline Sim between(const Sim &a, const Sim &b, float t) { return {a.turn * std::pow(b.turn / a.turn, t), a.shift + (b.shift - a.shift) * t}; }
 
+/**
+ * As fit(), but in a few ms and only about as good: which of [ways] it is, how far beside it, and a little larger or smaller. For the moment
+ * in which a lens changes, when there is no time for more. [share]: how alike they are then, as a correlation.
+ */
+inline Fit glance(const Plane &before, const Plane &after, const std::vector<Fit> &ways) {
+    using namespace detail;
+    const int h = std::max(24, int(std::lround(320.f * before.h / before.w)) / 8 * 8);
+    Plane seen, unused;
+    const Plane a = outlines(resize(before, 320, h), seen), b = outlines(resize(after, 320, h), unused);
+    const Plane small = resize(a, 160, h / 2), smaller = resize(b, 160, h / 2);
+    if (std::count_if(seen.at.begin(), seen.at.end(), [](float v) { return v >= 12; }) < std::ptrdiff_t(seen.at.size() / 12)) return {};      // a white wall
+    auto lay = [](const Plane &from, const Fit &way, Plane &to) {
+        const Point middle{(to.w - 1) / 2.f, (to.h - 1) / 2.f};
+        for (int y = 0; y < to.h; y++) for (int x = 0; x < to.w; x++) {
+            const Point p = way((Point(x, y) - middle) / float(to.w)) * float(to.w) + middle;
+            const float u = std::clamp(p.real(), 0.f, from.w - 1.001f), v = std::clamp(p.imag(), 0.f, from.h - 1.001f);
+            const int i = int(u), j = int(v);
+            const float *r = from.row(j) + i, *q = from.row(j + 1) + i, s = u - i, t = v - j;
+            to.row(y)[x] = (r[0] * (1 - s) + r[1] * s) * (1 - t) + (q[0] * (1 - s) + q[1] * s) * t;
+        }
+    };
+    // The middle of [p] against [q] moved by dx, dy.
+    auto alike = [](const Plane &p, const Plane &q, int edge, int dx, int dy) {
+#ifdef __clang__
+#pragma clang fp reassociate(on)       // sums of four at once: a third of the time
+#endif
+        float pp = 0, qq = 0, pq = 0;
+        for (int y = edge; y < p.h - edge; y++) {
+            const float *m = p.row(y) + edge, *n = q.row(y + dy) + edge + dx;
+            for (int x = 0; x < p.w - 2 * edge; x++) pp += m[x] * m[x], qq += n[x] * n[x], pq += m[x] * n[x];
+        }
+        return pq / std::sqrt(pp * qq + 1);
+    };
+    auto best = [&](const Plane &p, const Plane &q, int edge, int reach, Point &at) {
+        float most = -1;
+        int bx = 0, by = 0;
+        for (int dy = -reach; dy <= reach; dy++) for (int dx = -reach; dx <= reach; dx++)
+            if (const float c = alike(p, q, edge, dx, dy); c > most) most = c, bx = dx, by = dy;
+        // Between the points, as a parabola has it.
+        auto top = [&](float l, float r) { const float d = l + r - 2 * most; return d < -1e-6f ? std::clamp((l - r) / (2 * d), -.5f, .5f) : 0.f; };
+        at = {bx + (std::abs(bx) < edge ? top(alike(p, q, edge, bx - 1, by), alike(p, q, edge, bx + 1, by)) : 0), by + (std::abs(by) < edge ? top(alike(p, q, edge, bx, by - 1), alike(p, q, edge, bx, by + 1)) : 0)};
+        return most;
+    };
+    // [way], once the picture that it gives is off by [by] parts of the width.
+    auto beside = [](Fit way, Point by) { way.shift += way.turn * by; return way; };
+    Fit found;
+    float most = -1;
+    Plane laid(160, h / 2);
+    for (const Fit &way : ways) {
+        lay(smaller, way, laid);
+        Point at;
+        if (const float c = best(small, laid, 9, 9, at); c > most) most = c, found = beside(way, at / 160.f);
+    }
+    Plane fine(320, h);
+    const Fit rough = found;
+    float each[3];
+    Fit those[3];
+    for (int i = 0; i < 3; i++) {
+        Fit way = rough;
+        way.turn *= 1 + (i - 1) * 0.012f;
+        lay(b, way, fine);
+        Point at;
+        each[i] = best(a, fine, 4, 2, at), those[i] = beside(way, at / 320.f);
+    }
+    const int top = int(std::max_element(each, each + 3) - each);
+    found = those[top];
+    if (top == 1) if (const float d = each[0] + each[2] - 2 * each[1]; d < -1e-6f) {
+        const float by = std::clamp((each[0] - each[2]) / (2 * d), -.5f, .5f);
+        found.turn = those[1].turn * (1 + by * 0.012f), found.shift = those[1].shift + (by > 0 ? those[2].shift - those[1].shift : those[1].shift - those[0].shift) * by;
+    }
+    found.share = each[top];
+    found.good = found.share > 0.45f && std::abs(found.shift) < 0.12f;
+    return found;
+}
+
 /** What was measured of a lens: where it sees what the main one sees at a point. Both without any zoom, in parts of the width. */
 struct Pose { Sim sim; float bend = 0; };
 /** No lens is built in worse than that; then it was something else, a hand that moved. */
@@ -249,13 +324,36 @@ public:
     void learn(const std::string &name, const Pose &p, float near) { learn(name, p, near, awake_); }
     void learn(const std::string &name, const Pose &p, float near, bool awake) {
         if (!knows(name) || main(name) || !likely(p)) return;
-        add(name, p, near, awake);
+        add(name, p, near, side(name, p, awake));
+        now(name, p, near, false);
         fresh_ = true;
         // That lens as Android has it is built in the same, but its zoom may be counted in another way.
         if (name.back() == '!') if (const auto own = lenses_.find(name.substr(0, name.size() - 1)); own != lenses_.end() && !own->second.seen.empty()) {
             const float by = std::abs(pose(own->first).sim.turn) / std::abs(p.sim.turn);
-            add(own->first, {{p.sim.turn * by, p.sim.shift * by}, p.bend}, near, awake);
+            add(own->first, {{p.sim.turn * by, p.sim.shift * by}, p.bend}, near, side(own->first, {{p.sim.turn * by, p.sim.shift * by}, p.bend}, awake));
         }
+    }
+    /**
+     * What the change of lens itself has shown, in a hurry: it counts until learn() knows better. The lenses do not always lie in the same
+     * place: the OPPO Reno 16 has two for the main one, which are 2% apart, and two sizes for the telephoto lens. So what was seen since
+     * the camera was opened says which of what is known holds now.
+     */
+    void glimpsed(const std::string &name, const Pose &p) {
+        if (!knows(name) || main(name) || !likely(p)) return;
+        side(name, p, awake_);
+        now(name, p, near_, true);
+    }
+    /** All that this lens may be like now: one of each kind that has been seen. */
+    std::vector<Pose> kinds(const std::string &name, float cut = 1) const {
+        std::vector<Pose> all{pose(name, cut)};
+        const std::string own = name.back() == '!' && !seen(name, 1) ? name.substr(0, name.size() - 1) : name;
+        const auto i = lenses_.find(own);
+        if (i == lenses_.end() || main(own)) return all;
+        for (const Seen &s : i->second.seen) {
+            const Pose p{{s.pose.sim.turn, s.pose.sim.shift * cut}, s.pose.bend / (cut * cut)};
+            if (all.size() < 5 && std::none_of(all.begin(), all.end(), [&](const Pose &o) { return std::abs(std::abs(o.sim.turn) - std::abs(p.sim.turn)) < 0.03f; })) all.push_back(p);
+        }
+        return all;
     }
     /** Calibrating was done with care, so it counts for more. */
     void set(const std::vector<Lens> &all) {
@@ -281,7 +379,29 @@ public:
             p.sim.turn *= by, p.sim.shift *= by;
             return p;
         }
-        if (seen->empty()) return {};
+        if (seen->empty() && i->second.now.empty()) return {};
+        // What is like what it was a moment ago, of things as far away: the middle one of those, so that one hand that moved does not count.
+        std::vector<Now> now;
+        for (const Now &n : i->second.now) if (std::abs(n.near - near_) < 0.4f) now.push_back(n);
+        if (!now.empty()) {
+            const Pose *is = &now.back().pose;
+            if (now.size() > 2 && !now.back().hurry) {
+                float least = 1e9f;
+                for (const auto &a : now) {
+                    float sum = 0;
+                    for (const auto &b : now) sum += apart(a.pose, b.pose);
+                    if (sum < least) least = sum, is = &a.pose;
+                }
+            }
+            Pose sum{{is->sim.turn * 2.f, is->sim.shift * 2.f}, is->bend * 2};
+            float all = 2;
+            for (const Seen &o : *seen) {
+                if (apart(o.pose, *is) > 1) continue;
+                const float far = (o.near - near_) / 0.5f, w = std::exp(-far * far) + 0.02f;
+                sum.sim.turn += o.pose.sim.turn * w, sum.sim.shift += o.pose.sim.shift * w, sum.bend += o.pose.bend * w, all += w;
+            }
+            return {{sum.sim.turn / all, sum.sim.shift / all * cut}, sum.bend / all / (cut * cut)};
+        }
         // About the middle one of what was seen, mostly of things as far away as now: one time that a hand moved does not matter then.
         auto middle = [&](auto value) {
             std::vector<std::pair<float, float>> all;
@@ -392,7 +512,8 @@ private:
     static constexpr size_t kSeen = 15;
     static constexpr float kSettles = 300;      // ms
     struct Seen { Pose pose; float near; bool awake = false, given = false; };      // [given]: by calibrating, which has a file of its own
-    struct One { float reach = 1; std::deque<Seen> seen; };
+    struct Now { Pose pose; float near; bool hurry; };
+    struct One { float reach = 1; std::deque<Seen> seen; std::deque<Now> now; };     // [now]: since the camera was opened
     std::map<std::string, One> lenses_;
     float near_ = 0;
     bool fresh_ = false, awake_ = false;
@@ -400,6 +521,26 @@ private:
     Sim rest_;                  // what the picture is off by, in its own points; it goes away
     float left_ = 0;            // 1 at the change of lens, 0 when it is over
 
+    /** 1: as far apart as two of the same kind can be. */
+    static float apart(const Pose &a, const Pose &b) { return std::max(std::abs(a.sim.shift - b.sim.shift) / 0.008f, std::abs(a.sim.turn - b.sim.turn) / 0.025f); }
+    void now(const std::string &name, const Pose &p, float near, bool hurry) {
+        auto &now = lenses_[name].now;
+        if (!now.empty() && now.back().hurry) now.pop_back();
+        now.push_back({p, near, hurry});
+        if (now.size() > 5) now.pop_front();
+    }
+    /** On which side of wake() it is, by where the lens lies: some devices stay awake for a while after the camera was off. All lenses go by that then. */
+    bool side(const std::string &name, const Pose &p, bool awake) {
+        Point sum[2]{};
+        int n[2]{};
+        for (const Seen &s : lenses_[name].seen) if (!s.given) sum[s.awake] += s.pose.sim.shift, n[s.awake]++;
+        if (n[0] < 3 || n[1] < 3) return awake;
+        const Point a = sum[0] / float(n[0]), b = sum[1] / float(n[1]);
+        if (std::abs(a - b) < 0.008f) return awake;
+        const float to[] = {std::abs(p.sim.shift - a), std::abs(p.sim.shift - b)};
+        if (std::min(to[0], to[1]) > 0.6f * std::max(to[0], to[1])) return awake;
+        return awake_ = to[1] < to[0];
+    }
     void add(const std::string &name, const Pose &p, float near, bool awake) {
         auto &seen = lenses_[name].seen;
         seen.push_back({p, std::clamp(near, 0.f, 20.f), awake});

@@ -1,0 +1,20 @@
+#!/bin/bash
+# GNOME's Camera, with its buttons at the right in a low and wide window: a phone that is held sideways, where the thumb is. It has that
+# layout itself, but only for windows of up to 400 points; up to 600 it puts them below, over the picture. The program and its files
+# stay as Ubuntu has them: GLib lets one of its resources be read from another file, and that one is made here from its own.
+own=/usr/share/snapshot/resources.gresource
+ui=/org/gnome/Snapshot/ui/camera.ui
+mine=${XDG_CACHE_HOME:-$HOME/.cache}/vmable/camera.ui
+
+of=$(stat -Lc '%Y %s' "$own" "$0" 2>/dev/null)
+if [ ! -e "$mine" ] || [ "$of" != "$(cat "$mine.of" 2>/dev/null)" ]; then
+    mkdir -p "${mine%/*}"
+    gresource extract $own $ui 2>/dev/null | sed -e 's|<condition>max-aspect-ratio: 4/3 or max-height: 600</condition>|<condition>max-aspect-ratio: 4/3</condition>|;t' \
+        -e 's|<condition>max-height: 400</condition>|<condition>max-height: 400px or (max-height: 600px and min-aspect-ratio: 4/3)</condition>|' >"$mine.new"
+    # A later version may look otherwise: then it stays as it is. An empty file says so to camera.js, too.
+    [ "$(grep -c '<condition>max-aspect-ratio: 4/3</condition>\|<condition>max-height: 400px or (' "$mine.new")" = 2 ] || : >"$mine.new"
+    mv "$mine.new" "$mine"
+    echo "$of" >"$mine.of"
+fi
+[ -s "$mine" ] && export G_RESOURCE_OVERLAYS=$ui=$mine
+exec /usr/bin/snapshot "$@"

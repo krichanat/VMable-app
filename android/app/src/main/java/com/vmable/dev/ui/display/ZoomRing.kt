@@ -78,6 +78,15 @@ private val Fading = Modifier.graphicsLayer { compositingStrategy = CompositingS
     drawContent()
     drawRect(Brush.verticalGradient(0.45f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
 }
+/** Out of which edge of the picture it comes. More is clockwise at all of them. */
+enum class Edge {
+    BELOW, LEFT, RIGHT;
+
+    val upright get() = this != BELOW
+    /** Which way along the edge, to the right or down, is clockwise. */
+    internal val sign get() = if (this == RIGHT) -1 else 1
+}
+
 /** Twice as near is this far around the ring, wherever one is: from 1 to 2 as from 5 to 10. */
 private const val DEGREES = 26f
 private const val TICKS = 8         // for twice as near
@@ -169,17 +178,17 @@ class ZoomRingState(private val scope: CoroutineScope, private val ratio: () -> 
 
 /**
  * Sliding over what is in here opens and turns the ring. The buttons in it still work: a finger that neither slides nor stays
- * is theirs. Positions are taken in the window, as the buttons give way to the ring under the finger. [side]: it all stands upright.
+ * is theirs. Positions are taken in the window, as the buttons give way to the ring under the finger.
  */
 @Composable
-fun Modifier.zoomRing(state: ZoomRingState, feel: HapticFeedback, enabled: Boolean, side: Boolean = false): Modifier {
+fun Modifier.zoomRing(state: ZoomRingState, feel: HapticFeedback, enabled: Boolean, edge: Edge = Edge.BELOW): Modifier {
     val config = LocalViewConfiguration.current
     var place by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    return onPlaced { place = it }.pointerInput(state, enabled, side) {
+    return onPlaced { place = it }.pointerInput(state, enabled, edge) {
         if (!enabled) return@pointerInput
         val radius = Radius.toPx()
-        fun along(at: Offset) = if (side) at.y else at.x
-        fun across(at: Offset) = if (side) at.x else at.y
+        fun along(at: Offset) = (if (edge.upright) at.y else at.x) * edge.sign
+        fun across(at: Offset) = if (edge.upright) at.x else at.y
         fun window(at: Offset) = place?.takeIf { it.isAttached }?.localToWindow(at) ?: at
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -200,11 +209,15 @@ fun Modifier.zoomRing(state: ZoomRingState, feel: HapticFeedback, enabled: Boole
                 if (!finger.pressed) {
                     speed.addPosition(finger.uptimeMillis, now)     // a finger that has rested has no speed left
                     if (slides || was) finger.consume()
-                    if (slides) state.letGo(Math.toDegrees((speed.calculateVelocity().let { if (side) it.y else it.x } / radius).toDouble()).toFloat(), feel)
+                    if (slides) state.letGo(Math.toDegrees((speed.calculateVelocity().let { along(Offset(it.x, it.y)) } / radius).toDouble()).toFloat(), feel)
                     else if (was) {     // a tap on the ring: there
-                        val from = down.position - if (side) Offset((Shown - Radius).toPx(), size.height / 2f) else Offset(size.width / 2f, (Room + Radius).toPx())
+                        val from = down.position - when (edge) {
+                            Edge.BELOW -> Offset(size.width / 2f, (Room + Radius).toPx())
+                            Edge.LEFT -> Offset((Shown - Radius).toPx(), size.height / 2f)
+                            Edge.RIGHT -> Offset(size.width - (Shown - Radius).toPx(), size.height / 2f)
+                        }
                         state.held = false
-                        state.goTo(((if (side) atan2(from.y, from.x) else atan2(from.x, -from.y)) * 180 / PI).toFloat())
+                        state.goTo((when (edge) { Edge.BELOW -> atan2(from.x, -from.y); Edge.LEFT -> atan2(from.y, from.x); Edge.RIGHT -> atan2(-from.y, -from.x) } * 180 / PI).toFloat())
                     }
                     break
                 }
@@ -228,27 +241,36 @@ fun Modifier.zoomRing(state: ZoomRingState, feel: HapticFeedback, enabled: Boole
 
 /**
  * [fades]: the picture goes on below it. Without its edge to stand on, a ring that is cut off looks broken, so it fades out there.
- * [side]: it comes out of the left edge instead of the lower one, for a thumb that holds a tablet there. More is clockwise in both.
+ * [edge]: the lower one, or that where the thumb is: the left one of a tablet, and the right one of a phone that is held sideways, as
+ * OPPO's camera has it.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ZoomRing(state: ZoomRingState, ratio: Float, fades: Boolean, modifier: Modifier = Modifier, side: Boolean = false) {
+fun ZoomRing(state: ZoomRingState, ratio: Float, fades: Boolean, modifier: Modifier = Modifier, edge: Edge = Edge.BELOW) {
     val colours = MaterialTheme.colorScheme
     val measure = rememberTextMeasurer()
     val label = MaterialTheme.typography.labelLargeEmphasized
-    val room = if (side) modifier.heightIn(max = Radius * 2).fillMaxHeight().width(Shown + SideRoom) else modifier.widthIn(max = Radius * 2).fillMaxWidth().height(Room + Shown)
-    BoxWithConstraints(room, contentAlignment = if (side) Alignment.CenterEnd else Alignment.TopCenter) {
+    val room = if (edge.upright) modifier.heightIn(max = Radius * 2).fillMaxHeight().width(Shown + SideRoom) else modifier.widthIn(max = Radius * 2).fillMaxWidth().height(Room + Shown)
+    BoxWithConstraints(room, contentAlignment = when (edge) { Edge.BELOW -> Alignment.TopCenter; Edge.LEFT -> Alignment.CenterEnd; Edge.RIGHT -> Alignment.CenterStart }) {
         Canvas(Modifier.fillMaxSize().clipToBounds().then(if (fades) Fading else Modifier)) {
             val radius = Radius.toPx()
-            val centre = if (side) Offset(Shown.toPx() - radius, size.height / 2) else Offset(size.width / 2, Room.toPx() + radius)
+            val centre = when (edge) {
+                Edge.BELOW -> Offset(size.width / 2, Room.toPx() + radius)
+                Edge.LEFT -> Offset(Shown.toPx() - radius, size.height / 2)
+                Edge.RIGHT -> Offset(size.width - Shown.toPx() + radius, size.height / 2)
+            }
             // A mark from so far inside the edge, so long; the text after it stands upright under the pointer.
             fun mark(angle: Float, colour: Color, inside: Dp, long: Dp, thick: Dp, text: TextLayoutResult? = null) = rotate(angle, centre) {
                 val from = radius - inside.toPx()
                 val to = from - long.toPx()
-                if (side) drawLine(colour, centre + Offset(from, 0f), centre + Offset(to, 0f), thick.toPx(), StrokeCap.Round)
-                else drawLine(colour, centre - Offset(0f, from), centre - Offset(0f, to), thick.toPx(), StrokeCap.Round)
+                fun at(far: Float) = centre + when (edge) { Edge.BELOW -> Offset(0f, -far); Edge.LEFT -> Offset(far, 0f); Edge.RIGHT -> Offset(-far, 0f) }
+                drawLine(colour, at(from), at(to), thick.toPx(), StrokeCap.Round)
                 val gap = 6.dp.toPx()
-                if (text != null) drawText(text, colour, if (side) centre + Offset(to - gap - text.size.width, -text.size.height / 2f) else centre + Offset(-text.size.width / 2f, gap - to))
+                if (text != null) drawText(text, colour, at(to - gap) - when (edge) {
+                    Edge.BELOW -> Offset(text.size.width / 2f, 0f)
+                    Edge.LEFT -> Offset(text.size.width.toFloat(), text.size.height / 2f)
+                    Edge.RIGHT -> Offset(0f, text.size.height / 2f)
+                })
             }
             drawCircle(colours.surfaceContainer.copy(alpha = 0.72f), radius, centre)
             val at = log2(ratio)

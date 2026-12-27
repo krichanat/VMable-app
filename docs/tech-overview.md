@@ -1,4 +1,4 @@
-# VMable: technical overview (27 December 2026, version 0.1.11)
+# VMable: technical overview (27 December 2026, version 0.1.12)
 
 VMable runs systems in two ways. **Native Ubuntu** (part 1) is the app's purpose. **VM mode** (parts 2 to 4) is parked.
 The [README](../README.md) introduces both; this page has the details that a developer looks up.

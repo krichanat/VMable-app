@@ -61,7 +61,9 @@ adb shell rm /sdcard/vmable-ui.xml
 
 "120× on every device (experimental)" / "120 เท่าทุกเครื่อง (experimental)" lifts the limit. Beyond 10× without a telephoto lens the camera sees very little and the AI guesses most of it. Say so before turning it on.
 
-"200× on every device (super experimental)" / "200 เท่าทุกเครื่อง (super experimental)" goes further still, with the cameras at the back only. A few dozen real pixels become a whole photo there. It is for playing, on a stand, and nothing in such a photo can be trusted.
+"200× on every device (super experimental)" / "200 เท่าทุกเครื่อง (super experimental)" goes further still, with the front camera as well. A few dozen real pixels become a whole photo there. It is for playing, on a stand, and nothing in such a photo can be trusted.
+
+"500× on every device (hyper experimental)" / "500 เท่าทุกเครื่อง (hyper experimental)" is a joke that works: blurred blobs of colour from a handful of pixels, with the front camera as well.
 
 If the zoom jumps between lenses, use `claude_smooth-zoom_skill.md`.
 

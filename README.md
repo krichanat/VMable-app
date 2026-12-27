@@ -12,7 +12,7 @@ cameras, battery, Wi-Fi, Bluetooth, drives.
 The app can also run Windows and other systems in an emulated machine ([VM mode](#vm-mode)). That is much slower and is not
 being worked on at the moment.
 
-> **Status: experimental, version 0.1.11.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
+> **Status: experimental, version 0.1.12.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
 > [Devices](#devices) and [Known limits](#known-limits).
 
 [ภาษาไทย](#ภาษาไทย) · [What works](#what-works) · [Install](#install) · [How it works](#how-it-works) ·
@@ -57,7 +57,7 @@ VMable คือแอป Android ที่เอา **Ubuntu Desktop 26.10 ต�
 | **Language** | Ubuntu speaks English at first. VMable has a list of about 50 languages for it, and downloads what the chosen one needs from Ubuntu's archive |
 | **Second screen** | A monitor that Android reports becomes a second GNOME screen |
 | **Sound** | Speaker and microphone through PipeWire. GNOME's volume and Android's are the same |
-| **Cameras** | Front and back, up to 1080p at 30 fps, for GNOME Camera, Chrome and OBS. On GNOME Camera's picture: zoom buttons, a zoom ring, pinch, a tap for focus and light, a slide for brightness, a hold that locks both, smooth changes from lens to lens, and its shape (4:3 at first, 16:9, 21:9, 1:1; upright when the device is). Photos at every zoom from 0.6 times on can be made sharper by a network on the device, on its GPU or on a tried NPU (optional, downloaded). It zooms 10 times, further with a telephoto lens, and up to 200 times as an experiment; other lenses, if Android lets apps have them, are cameras of their own |
+| **Cameras** | Front and back, up to 1080p at 30 fps, for GNOME Camera, Chrome and OBS. On GNOME Camera's picture: zoom buttons, a zoom ring, pinch, a tap for focus and light, a slide for brightness, a hold that locks both, smooth changes from lens to lens, and its shape (4:3 at first, 16:9, 21:9, 1:1; upright when the device is). Photos at every zoom from 0.6 times on can be made sharper by a network on the device, on its GPU or on a tried NPU (optional, downloaded). It zooms 10 times, further with a telephoto lens, and up to 200 or, for fun, 500 times as an experiment, with the front camera as well; other lenses, if Android lets apps have them, are cameras of their own |
 | **Video chip** | Decoding for Chrome (H.264, VP9, AV1) and VLC (also HEVC). H.264 encoding for OBS and GNOME's screen recorder |
 | **System menus** | Battery, power mode, brightness, Wi-Fi, Bluetooth, location, airplane mode, time and host name |
 | **Software** | `apt`, `sudo`, GNOME Software, Flatpak from Flathub, updates with "Restart & Update" |

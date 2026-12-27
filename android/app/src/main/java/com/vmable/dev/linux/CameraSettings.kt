@@ -38,6 +38,7 @@ class CameraSettings(private val context: Context) {
     private val _sharp = MutableStateFlow(prefs.getBoolean("sharp", false))
     private val _far = MutableStateFlow(prefs.getBoolean("far", false))
     private val _farther = MutableStateFlow(prefs.getBoolean("farther", false))
+    private val _farthest = MutableStateFlow(prefs.getBoolean("farthest", false))
     private val _smooth = MutableStateFlow(prefs.getBoolean("smooth", true))
     private val _model = MutableStateFlow(if (PARTS.all { it.isIn(dir) }) Model.Here else Model.Absent)
 
@@ -63,8 +64,10 @@ class CameraSettings(private val context: Context) {
     val sharp: StateFlow<Boolean> = _sharp
     /** An experiment: 120 times on every device. */
     val far: StateFlow<Boolean> = _far
-    /** A bolder one: 200 times with every camera at the back. */
+    /** A bolder one: 200 times with every camera, also the one at the front. */
     val farther: StateFlow<Boolean> = _farther
+    /** And for fun: 500 times with all of them. */
+    val farthest: StateFlow<Boolean> = _farthest
     val smooth: StateFlow<Boolean> = _smooth
     val model: StateFlow<Model> = _model
 
@@ -118,6 +121,7 @@ class CameraSettings(private val context: Context) {
 
     fun far(on: Boolean) { prefs.edit().putBoolean("far", on).apply(); _far.value = on }
     fun farther(on: Boolean) { prefs.edit().putBoolean("farther", on).apply(); _farther.value = on }
+    fun farthest(on: Boolean) { prefs.edit().putBoolean("farthest", on).apply(); _farthest.value = on }
     fun smooth(on: Boolean) { prefs.edit().putBoolean("smooth", on).apply(); _smooth.value = on }
 
     /** Gives the space back. */
@@ -254,9 +258,10 @@ class CameraSettings(private val context: Context) {
          * How far a camera may zoom. [tele]: how much longer its telephoto lens is, 0 if it has none. The better the lens, the
          * more of the sensor's pixels are left for the network to work with.
          */
-        fun farthest(tele: Float, sharp: Boolean, far: Boolean, farther: Boolean = false): Float {
+        fun farthest(tele: Float, sharp: Boolean, far: Boolean, farther: Boolean = false, farthest: Boolean = false): Float {
             val tenths = (tele * 10).roundToInt()
             return when {
+                farthest -> 500f
                 farther -> 200f
                 far -> 120f
                 !sharp -> 10f

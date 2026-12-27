@@ -128,7 +128,9 @@
     <string name="camera_far">120× on every device (experimental)</string>
     <string name="camera_far_about">Also without a telephoto lens. Beyond 10× such a camera sees very little, so the picture is blurred, and AI guesses much of the detail.</string>
     <string name="camera_farther">200× on every device (super experimental)</string>
-    <string name="camera_farther_about">With the cameras at the back. A few dozen of the sensor\'s pixels become a whole photo, so nearly all detail is made up by AI. Without AI it is a blur. Use a stand.</string>
+    <string name="camera_farthest">500× on every device (hyper experimental)</string>
+    <string name="camera_farthest_about">For fun, with the front camera as well. The whole picture comes from a handful of real pixels, so expect blurred blobs of colour. AI has almost nothing to go by.</string>
+    <string name="camera_farther_about">Also with the front camera. A few dozen of the sensor\'s pixels become a whole photo, so nearly all detail is made up by AI. Without AI it is a blur. Use a stand.</string>
     <string name="lenses">Smooth change of lenses</string>
     <string name="lenses_about">Each lens looks in a slightly different direction, so the picture jumps where the zoom changes the lens. Calibrating measures that once and evens it out. Colours stay as each lens has them.</string>
     <string name="lenses_one">This device needs no calibration: Android gives apps one lens for zooming, so nothing jumps.</string>

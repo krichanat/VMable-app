@@ -266,8 +266,7 @@ class Cameras(private val linux: LinuxSession) : Service, DisplayManager.Display
         zoom(_tele.value)
     }
 
-    private var back = false
-    private fun farthest(tele: Float) = CameraSettings.farthest(tele, settings.sharp.value, settings.far.value, settings.farther.value && back)
+    private fun farthest(tele: Float) = CameraSettings.farthest(tele, settings.sharp.value, settings.far.value, settings.farther.value, settings.farthest.value)
 
     /** The settings may change while the camera is on. */
     private fun limit() {
@@ -294,7 +293,6 @@ class Cameras(private val linux: LinuxSession) : Service, DisplayManager.Display
         _lights.value = if (stopsPerStep > 0) (MOST / stopsPerStep).roundToInt().let { maxOf(lens[7].toInt(), -it)..minOf(lens[8].toInt(), it) } else 0..0
         _ratio.value = if (on) now else 1f
         _tele.value = tele
-        back = lens[10] > 0
         _range.value = if (on) from..farthest(tele) else null
         linux.handler.removeCallbacks(restPhotos)
         if (on) { photos.watch(); photos.warm() } else linux.handler.postDelayed(restPhotos, UNSHAPE_AFTER_MS)
@@ -306,7 +304,7 @@ class Cameras(private val linux: LinuxSession) : Service, DisplayManager.Display
         check(NativeBridge.startCameras(linux.root.path)) { "no socket for the cameras" }
         settings.smooth.onEach { NativeBridge.smoothZoom(it) }.launchIn(scope)
         settings.lenses.onEach { NativeBridge.alignLenses(it) }.launchIn(scope)
-        combine(settings.sharp, settings.far, settings.farther, settings.model) { _, _, _, _ -> }.onEach {
+        combine(settings.sharp, settings.far, settings.farther, settings.farthest, settings.model) { _, _, _, _, _ -> }.onEach {
             NativeBridge.rememberPictures(settings.network != null)
             linux.handler.post { limit(); if (_range.value != null) photos.warm() }
         }.launchIn(scope)

@@ -85,6 +85,7 @@ internal fun CameraPage() {
     val sharp by camera.sharp.collectAsStateWithLifecycle()
     val far by camera.far.collectAsStateWithLifecycle()
     val farther by camera.farther.collectAsStateWithLifecycle()
+    val farthest by camera.farthest.collectAsStateWithLifecycle()
     val smooth by camera.smooth.collectAsStateWithLifecycle()
     val model by camera.model.collectAsStateWithLifecycle()
     val onNpu by camera.onNpu.collectAsStateWithLifecycle()
@@ -113,6 +114,7 @@ internal fun CameraPage() {
         if (smooth) Calibrate(camera)
         SwitchRow(stringResource(R.string.camera_far), stringResource(R.string.camera_far_about), far, camera::far)
         SwitchRow(stringResource(R.string.camera_farther), stringResource(R.string.camera_farther_about), farther, camera::farther)
+        SwitchRow(stringResource(R.string.camera_farthest), stringResource(R.string.camera_farthest_about), farthest, camera::farthest)
     }
 }
 

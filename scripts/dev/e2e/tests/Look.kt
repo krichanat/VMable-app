@@ -40,6 +40,7 @@ class Look(name: String, qualifiers: String) : Shots(name, qualifiers) {
             arrayOf("pad-en", "en-rUS-w1143dp-h807dp-land-notnight-hdpi"),
             arrayOf("pad-th", "th-rTH-w1143dp-h807dp-land-night-hdpi"),
             arrayOf("phone-th", "th-rTH-w412dp-h915dp-port-notnight-hdpi"),
+            arrayOf("phone-wide", "en-rUS-w782dp-h360dp-land-notnight-xhdpi"),
         )
     }
     @Test fun setUp() {
@@ -152,7 +153,7 @@ class Look(name: String, qualifiers: String) : Shots(name, qualifiers) {
         flowOf(router!!, "_taken").tryEmit(Unit); shot("desktop-fingers")
     }
 
-    /** The zoom on the Camera's picture: at the left of a tablet, below on a phone, in a small window too. Sliding turns the ring. */
+    /** The zoom on the Camera's picture: at the left of a tablet, below on a phone and at its right when it is held sideways, in a small window too. Sliding turns the ring. */
     @Test fun camera() {
         File(app.filesDir, "u/.vmable").mkdirs()
         kotlinx.coroutines.runBlocking { app.repo.load() }
@@ -162,13 +163,13 @@ class Look(name: String, qualifiers: String) : Shots(name, qualifiers) {
         val cameras = session.cameras
         flow<List<PictureShape>>(cameras, "_shapes").value = PictureShape.entries; flow<PictureShape>(cameras, "_shape").value = PictureShape.CLASSIC
         flow<Float>(cameras, "_tele").value = 3.5f; flow<ClosedFloatingPointRange<Float>?>(cameras, "_range").value = 0.6f..120f
-        val phone = name.startsWith("phone")
-        cameras.picture.value = if (phone) PicturePlace(Rect(0f, 0.03f, 1f, 1f), 1f, 0.9f, 0.8f) else PicturePlace(Rect(0f, 0.04f, 1f, 1f), 0.92f, 1f, 0.93f)
+        val phone = name.startsWith("phone"); val wide = name == "phone-wide"
+        cameras.picture.value = if (wide) PicturePlace(Rect(0.056f, 0.06f, 1f, 1f), 0.925f, 1f, 0.867f) else if (phone) PicturePlace(Rect(0f, 0.03f, 1f, 1f), 1f, 0.9f, 0.8f) else PicturePlace(Rect(0f, 0.04f, 1f, 1f), 0.92f, 1f, 0.93f)
         app.resources.displayMetrics.let { NativeBridge.content = intArrayOf(0, 0, it.widthPixels, it.heightPixels) + IntArray(12) }
         ActivityScenario.launch(com.vmable.dev.ui.display.VmDisplayActivity::class.java); shot("camera")
         fun stop(of: String) = rule.onAllNodes(hasContentDescription(app.getString(R.string.camera_zoom, of)))
         stop("2")[0].performClick(); settle(); shot("camera-2x"); println("$name after 2: ${cameras.ratio.value}")
-        stop("2")[0].performTouchInput { down(center); repeat(12) { moveBy(if (phone) androidx.compose.ui.geometry.Offset(-14f, 0f) else androidx.compose.ui.geometry.Offset(0f, -14f)); advanceEventTime(16) } }
+        stop("2")[0].performTouchInput { down(center); repeat(12) { moveBy(if (wide) androidx.compose.ui.geometry.Offset(0f, 14f) else if (phone) androidx.compose.ui.geometry.Offset(-14f, 0f) else androidx.compose.ui.geometry.Offset(0f, -14f)); advanceEventTime(16) } }
         rule.mainClock.advanceTimeBy(600); captureNow("camera-ring"); println("$name after sliding to more: ${cameras.ratio.value}")
         flow<Float>(cameras, "_ratio").value = 25f; rule.mainClock.advanceTimeBy(200); captureNow("camera-ring-far")
         rule.onRoot().performTouchInput { up() }; settle(3000)
