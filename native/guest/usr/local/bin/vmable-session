@@ -1,0 +1,166 @@
+#!/bin/bash
+# Start the GNOME desktop without systemd or a login manager. The VMable app runs this; it is the
+# screen (/dev/dri/card1), the input devices and the services that cannot run in an app's sandbox.
+#   vmable-session                    on the app's screen
+#   vmable-session 1920x1200@60       without the app: a virtual screen, for tests
+uid=$(id -u)
+umask 002                                       # what a login gives; Android's would keep others out, which dpkg-deb and the like refuse
+export XDG_RUNTIME_DIR=/run/user/$uid
+export XDG_SESSION_ID=1 XDG_SEAT=seat0 XDG_VTNR=1
+export XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_SESSION_DESKTOP=ubuntu DESKTOP_SESSION=ubuntu
+export XDG_CURRENT_DESKTOP=ubuntu:GNOME GNOME_SHELL_SESSION_MODE=ubuntu XDG_MENU_PREFIX=gnome-
+export XDG_DATA_DIRS=/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share
+export XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export SYSTEMD_DEVICE_VERIFY_SYSFS=0            # our /sys is made of files, which libudev would refuse
+# Only the GPU's own Vulkan driver. Ubuntu's draws with the CPU, and with instructions Android switches off.
+export VK_DRIVER_FILES=$(echo /opt/vmable/mesa/share/vulkan/icd.d/freedreno*.json)
+if [ -S /run/vmable/gpu ]; then                 # a Mali: the app serves Android's own Vulkan driver there (GpuServer.kt)
+    export VK_DRIVER_FILES=$(echo /opt/vmable/mesa/share/vulkan/icd.d/virtio*.json) VN_DEBUG=vtest VTEST_SOCKET_NAME=/run/vmable/gpu
+fi
+export QT_QPA_PLATFORM='wayland;xcb' MOZ_ENABLE_WAYLAND=1
+# As Ubuntu's own session has it. Without these, X11 programs do not say when text is typed, and the on-screen keyboard stays away.
+export QT_ACCESSIBILITY=1 QT_IM_MODULE=ibus QT_IM_MODULES='wayland;ibus' XMODIFIERS=@im=ibus
+
+export LIBVA_DRIVER_NAME=vmable LIBVA_DRIVERS_PATH=/usr/local/lib/vmable/dri      # videos: Android's chip (native/decoder)
+export FLATPAK_GL_DRIVERS=host                  # our GPU driver; without this Flatpak also downloads one that cannot use the GPU
+export APPIMAGE_EXTRACT_AND_RUN=1               # AppImages mount themselves otherwise, and an app's sandbox has no FUSE
+# What a login sets, from /etc/profile (how Flatpak's programs are found) and the user's own ~/.profile. In a shell of its
+# own, so that a mistake in there does not keep the desktop from starting.
+while IFS= read -r -d '' v; do
+    [[ $v == [A-Za-z]*([A-Za-z0-9_])=* && $v != SHLVL=* ]] && export "${v?}"
+done < <(timeout 10 bash -lc 'env -0 >&3' 3>&1 >/dev/null 2>&1 </dev/null)
+
+# Sockets left over from last time are replaced by their owners (dbus-daemon, mutter, pipewire).
+log=/home/ubuntu/.cache/vmable
+mkdir -p $log "$XDG_RUNTIME_DIR" /run/dbus /tmp/.X11-unix /tmp/.ICE-unix \
+    /home/ubuntu/{Desktop,Documents,Downloads,Music,Pictures,Public,Templates,Videos}
+xdg-user-dirs-update                            # writes down where those are; Camera, for one, has nowhere to save without
+chmod 700 "$XDG_RUNTIME_DIR"
+chmod 1777 /tmp /tmp/.X11-unix /tmp/.ICE-unix
+# A PC empties /tmp when it starts. Locks of X servers that Android ended would send this one to another number than the :0
+# below, and then no X11 program learns the scale: WPS drew everything at half its size.
+[ $# = 0 ] && rm -f /tmp/.X[0-9]*-lock /tmp/.X11-unix/X[0-9]*
+vmable-devices "${VMABLE_BRIGHTNESS:-500}" "${VMABLE_CPU:-}" "${VMABLE_GPU:-}"
+
+pids=()
+# What still runs: our children, and everything else in this session (setsid), as many programs let go of their parent.
+left() {
+    local f s
+    jobs -pr
+    for f in /proc/[0-9]*/stat; do
+        read -r s 2>/dev/null <"$f" || continue
+        f=${f%/stat} f=${f##*/} s=(${s##*) })           # after the name: state, parent, group, session
+        [ "${s[3]}" = $$ ] && [ $f != $$ ] && [ $f != $BASHPID ] && echo $f
+    done
+}
+stop() {
+    trap '' TERM INT; trap - EXIT               # being told twice must not end the cleaning up
+    kill "${pids[@]}" 2>/dev/null
+    for _ in {1..20}; do [ -z "$(left)" ] && return; sleep 0.05; done
+    kill -9 $(left) 2>/dev/null
+}
+trap stop EXIT TERM INT
+# A script's background programs ignore Ctrl+C, and so would every program they start.
+plain=(env --default-signal=INT --default-signal=QUIT)
+run() { # log name, command...
+    local out=$log/$1.log; shift
+    "${plain[@]}" "$@" >"$out" 2>&1 & pids+=($!)
+}
+ready() { dbus-send --bus="$1" --dest=org.freedesktop.DBus --print-reply / org.freedesktop.DBus.GetId >/dev/null 2>&1; }
+
+system=unix:path=/run/dbus/system_bus_socket
+run system-bus dbus-daemon --nofork --nopidfile --config-file=/etc/vmable/system-bus.conf
+run session-bus dbus-daemon --nofork --nopidfile --session --address="$DBUS_SESSION_BUS_ADDRESS"
+for i in {1..60}; do ready $system && ready "$DBUS_SESSION_BUS_ADDRESS" && break; sleep 0.05; done
+
+if [ $# = 0 ]; then
+    echo "@ready"                               # the app now joins the buses as logind, UPower...
+    read -r secret                              # ...and says when it has, with the password of the keyring (Keyring.kt)
+    screen=(--wayland --display-server)
+    preload=/usr/local/lib/vmable/libvmable-kms.so
+else
+    screen=(--headless --virtual-monitor "$1")
+    preload=
+    export MESA_LOADER_DRIVER_OVERRIDE=kgsl
+fi
+
+export DEBIAN_FRONTEND=noninteractive           # for this script's own calls of dpkg; unset below
+if [ $# = 0 ] && [ -L /system-update ]; then
+    # Updates that Software has prepared ("Restart & Update"). systemd would install them while it starts and start again.
+    echo "@update 0"
+    PATH=/usr/local/lib/vmable/boot:$PATH VMABLE_ROOT=1 VMABLE_SAYS=/proc/$$/fd/1 "${plain[@]}" /usr/libexec/pk-offline-update >$log/update.log 2>&1
+    rm -f /system-update                        # once, whatever came of it
+    echo "@update"
+    dbus-send --system --print-reply --dest=org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager.Reboot boolean:false && sleep 10
+fi
+# An installation that was cut off in the middle, when Android ended the app for instance: until this is done, no other can start.
+compgen -G '/var/lib/dpkg/updates/*' >/dev/null && VMABLE_ROOT=1 dpkg --force-confold --configure -a >$log/dpkg.log 2>&1 </dev/null &
+unset DEBIAN_FRONTEND
+
+run memory /usr/local/lib/vmable/vmable-memory  # keeps Android from ending all of this when memory runs out
+# The others give up when they are quicker than it (without wireplumber there is neither sound nor a camera), so they wait for
+# its socket. The one of the last time may still be there: hence the file that says when.
+: >$log/pipewire.start
+run pipewire pipewire
+after=(bash -c 'for i in {1..200}; do [ "$XDG_RUNTIME_DIR/pipewire-0" -nt "$0" ] && break; sleep 0.05; done; exec "$@"' $log/pipewire.start)
+run pipewire-pulse "${after[@]}" pipewire-pulse # what GNOME's volume menu and most programs talk to
+run wireplumber "${after[@]}" wireplumber
+[ $# = 0 ] && {                                 # the app's ends of these are there by now
+    run sound "${after[@]}" /usr/local/lib/vmable/vmable-sound
+    run camera "${after[@]}" /usr/local/lib/vmable/vmable-camera
+}
+# Printing. Its files say that members of "lpadmin" may add printers; here that is whoever uses this desktop.
+mkdir -p /run/cups/certs /run/vmable
+sed 's/^SystemGroup .*/SystemGroup ubuntu lpadmin/' /etc/cups/cups-files.conf >/run/vmable/cups-files.conf
+printf 'User ubuntu\nGroup ubuntu\n' >>/run/vmable/cups-files.conf
+[ -x /usr/sbin/cupsd ] && run cups cupsd -f -s /run/vmable/cups-files.conf
+# For Trayscale, if it is installed. As an ordinary user: "root" would insist on choosing the network card, which Android refuses.
+[ -x /usr/sbin/tailscaled ] && mkdir -p /run/tailscale /var/lib/tailscale &&
+    run tailscaled tailscaled --tun=userspace-networking --statedir=/var/lib/tailscale --socket=/run/tailscale/tailscaled.sock
+# Where programs keep passwords. A login would open it.
+if [ -n "$secret" ]; then
+    "${plain[@]}" gnome-keyring-daemon --foreground --components=secrets --unlock < <(printf %s "$secret") >$log/keyring.log 2>&1 & pids+=($!)
+    unset secret
+fi
+
+/usr/local/lib/vmable/launchers
+# Our extension is one of the desktop's own, like those of Ubuntu in this list. Of two lists, the one in /usr/local counts.
+mode=gnome-shell/modes/ubuntu.json
+mkdir -p /usr/local/share/${mode%/*}
+sed 's/"enabledExtensions": \[/&"vmable@vmable.dev", /' /usr/share/$mode >/usr/local/share/$mode
+
+[ -e /home/ubuntu/.vmable-trace ] && export VMRUN_TRACE=1        # every system call the shell makes, for debugging
+args=("${screen[@]}" --wayland-display wayland-0 ${VMABLE_SHELL_ARGS:-})
+(
+    # mutter 51 would draw in three buffers of its own, and Android shows a picture for up to three refreshes: most were
+    # drawn over while on the panel, which flickers. With this it draws in Mesa's, which skips those still shown (0001-*.patch).
+    plain+=(LD_PRELOAD=$preload MUTTER_DEBUG_USE_FBOS=0)
+    [ -e /home/ubuntu/.vmable-catch ] && exec vmable-catch "${plain[@]}" gnome-shell "${args[@]}"     # says where it dies
+    exec "${plain[@]}" gnome-shell "${args[@]}"
+) >$log/shell.log 2>&1 & shell=$!
+pids+=($shell)
+
+# Programs that D-Bus starts (the terminal is one) learn where the screens are; the shell makes the key for X11 when it starts.
+# And X11 programs learn the scale, fonts and theme: systemd would start that helper when the first of them comes.
+[ $# = 0 ] && {
+    for _ in {1..100}; do
+        key=$(ls -t "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* 2>/dev/null | head -n 1)
+        [ -n "$key" ] && [ "$key" -nt /run/dbus/system_bus_socket ] && break
+        sleep 0.1
+    done
+    dbus-update-activation-environment WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 XAUTHORITY="$key"
+    export WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 XAUTHORITY=$key
+    /usr/libexec/gsd-media-keys >$log/media-keys.log 2>&1 &         # volume buttons, Ctrl+Alt+T...
+    # The first program that asks for a camera would have to wait for this to start, and Camera said "No Camera Found" when it was opened
+    # in the first seconds. What it answers, and when, is in the log.
+    for _ in {1..10}; do
+        echo "$(date +%T) $(gdbus call --session --timeout 20 -d org.freedesktop.portal.Desktop -o /org/freedesktop/portal/desktop \
+            -m org.freedesktop.DBus.Properties.Get org.freedesktop.portal.Camera IsCameraPresent 2>&1)"
+        sleep 2
+    done >$log/portal.log 2>&1 &
+    exec /usr/libexec/gsd-xsettings >$log/xsettings.log 2>&1
+} &
+wait $shell; code=$?
+echo "gnome-shell ended with $code" | tee -a $log/shell.log
+exit $code                                      # 128 + n for signal n; the app shows its log page unless someone asked for the end

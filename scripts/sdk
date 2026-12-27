@@ -1,0 +1,5 @@
+#!/bin/sh
+# Where the Android SDK is: scripts/sdk [path in it]. $ANDROID_HOME, or what Android Studio wrote to android/local.properties, or its usual place.
+r=$(dirname "$(readlink -f "$0")")/..
+d=${ANDROID_HOME:-$(sed -n 's/^sdk\.dir=//p' "$r/android/local.properties" 2>/dev/null)}
+echo "${d:-$HOME/Android/Sdk}${1:+/$1}"

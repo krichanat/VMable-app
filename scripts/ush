@@ -1,0 +1,10 @@
+#!/bin/bash
+# Run a bash command inside the native Ubuntu on the tablet (debug APK):  scripts/ush 'uname -a; ls /'
+# With -i first, the command reads what ush gets on its own input.
+# VMR_OPTS=--trace logs every translated system call to /.vmable/trace.log
+i=; [ "$1" = -i ] && { i=-i; shift; }
+b=$(printf %s "$*" | base64 -w0)
+exec "$(dirname "$0")/nsh.py" $i "exec \$NLIB/libvmrun.so --root \$FILES/u --cwd ${UCWD:-/home/ubuntu} ${VMR_OPTS:-} /usr/bin/env -i \
+HOME=/home/ubuntu USER=ubuntu LOGNAME=ubuntu SHELL=/bin/bash LANG=C.UTF-8 TERM=xterm-256color \
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games XDG_RUNTIME_DIR=/run/user/\$(id -u) ${UENV:-} \
+/bin/bash -c \"\$(echo $b | base64 -d)\""

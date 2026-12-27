@@ -1,0 +1,37 @@
+--- a/src/slirp.c
++++ b/src/slirp.c
+@@ -373,6 +373,16 @@
+ #define RESOLV_CONF_PATH "/etc/resolv.conf"
+ #endif
+ 
++/*
++ * VMable: Android has no /etc/resolv.conf, so the guest had no DNS at all. The app writes the
++ * active network's DNS servers to a file and names it in VMABLE_RESOLV_CONF.
++ */
++static const char *resolv_conf_path(void)
++{
++    const char *conf = getenv("VMABLE_RESOLV_CONF");
++    return conf && *conf ? conf : RESOLV_CONF_PATH;
++}
++
+ static int get_dns_addr_cached(void *pdns_addr, void *cached_addr,
+                                socklen_t addrlen, struct stat *cached_stat,
+                                unsigned *cached_time)
+@@ -383,7 +393,7 @@
+         return 0;
+     }
+     old_stat = *cached_stat;
+-    if (stat(RESOLV_CONF_PATH, cached_stat) != 0) {
++    if (stat(resolv_conf_path(), cached_stat) != 0) {
+         return -1;
+     }
+     if (cached_stat->st_dev == old_stat.st_dev &&
+@@ -450,7 +460,7 @@
+     unsigned if_index;
+     unsigned nameservers = 0;
+ 
+-    f = fopen(RESOLV_CONF_PATH, "r");
++    f = fopen(resolv_conf_path(), "r");
+     if (!f)
+         return -1;
+ 

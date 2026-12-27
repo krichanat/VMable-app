@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- any USB device: the USB Device Manager decides what goes to Windows -->
+    <usb-device />
+</resources>

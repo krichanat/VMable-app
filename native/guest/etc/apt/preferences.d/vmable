@@ -1,0 +1,4 @@
+# Ubuntu runs on Android's kernel here. Kernels of its own, their modules and firmware would only take time and space.
+Package: linux-image-* linux-modules-* linux-main-modules-* linux-headers-* linux-tools-* linux-generic* linux-firmware*
+Pin: release *
+Pin-Priority: -1

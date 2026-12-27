@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Game Mode API (developer.android.com/games/gamemode/gamemode-api).
+     VMable picks its own vCPU/refresh policy from GameManager.getGameMode(); the system must not
+     downscale the desktop or cap its frame rate. -->
+<game-mode-config xmlns:android="http://schemas.android.com/apk/res/android"
+    android:supportsPerformanceGameMode="true"
+    android:supportsBatteryGameMode="true"
+    android:allowGameDownscaling="false"
+    android:allowGameFpsOverride="false" />

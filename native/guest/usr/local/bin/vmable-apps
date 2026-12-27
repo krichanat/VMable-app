@@ -1,0 +1,192 @@
+#!/bin/bash
+# Installs the programs that the app offers for this Ubuntu (linux/Apps.kt), as "root". Each comes from Ubuntu's archive or from
+# its maker, signed or with the checksum below. The app follows the lines that start with "@".
+#   vmable-apps            which of them are here:           @have chrome
+#   vmable-apps NAME...    installs them, one after another: @app chrome    @progress 42    @have chrome, or @failed chrome why
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+umask 022
+all=(store chrome camera wps obs trayscale code claude antigravity studio git adb)
+files=/var/cache/vmable
+
+have() {
+    case $1 in
+    store) [ -x /usr/bin/gnome-software ] && [ -e /home/ubuntu/.local/share/flatpak/repo/flathub.trustedkeys.gpg ] ;;
+    chrome) [ -x /opt/google/chrome/chrome ] ;;
+    camera) [ -x /usr/bin/snapshot ] ;;
+    wps) [ -x /opt/kingsoft/wps-office/office6/wps ] ;;
+    obs) [ -x /usr/bin/obs ] ;;
+    trayscale) [ -d /home/ubuntu/.local/share/flatpak/app/dev.deedles.Trayscale ] && [ -x /usr/sbin/tailscaled ] ;;
+    code) [ -x /usr/share/code/code ] ;;
+    claude) [ -x /usr/bin/claude-desktop ] ;;
+    antigravity) [ -x /opt/Antigravity/antigravity-app ] ;;
+    studio) [ -x /opt/android-studio/bin/studio.sh ] ;;
+    git) [ -x /usr/bin/git ] ;;
+    adb) [ -x /usr/bin/adb ] ;;
+    esac
+}
+[ $# = 0 ] && { for a in "${all[@]}"; do have $a && echo "@have $a"; done; exit 0; }
+
+apt() { apt-get -q -y -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o APT::Keep-Downloaded-Packages=false -o Dpkg::Options::=--force-confold "$@"; }
+# Downloading is the first half of apt's progress, installing the second.
+get() {
+    apt -o APT::Status-Fd=3 install "$@" 3>&1 | {
+        last=
+        while IFS= read -r line; do
+            IFS=: read -r kind _ part _ <<<"$line"
+            case $kind in dlstatus) part=$((${part%%.*} / 2)) ;; pmstatus) part=$((50 + ${part%%.*} / 2)) ;; *) printf '%s\n' "$line"; continue ;; esac
+            [ "$part" = "$last" ] || echo "@progress $part"
+            last=$part
+        done
+    }
+}
+source_of() { # name, address of the key, then the lines of the .sources file
+    local key=/etc/apt/keyrings/$1.gpg
+    install -d /etc/apt/keyrings
+    wget -qO- "$2" | gpg --dearmor --yes -o $key
+    printf '%s\n' "Types: deb" "${@:3}" "Signed-By: $key" >"/etc/apt/sources.list.d/$1.sources"
+    apt update
+}
+# The same for packages that register their maker's archive themselves when they are installed: two entries for one archive, with
+# keys in different places, are an error to apt. So ours is only for the first time, and none is made if there is one.
+first_from() { # name, address of the key, address of the archive, suite, package and more for apt
+    grep -rqsF "$3" /etc/apt/sources.list.d || source_of "$1" "$2" "URIs: $3" "Suites: $4" "Components: main" "Architectures: arm64"
+    get "${@:5}"
+    [ "$(grep -rlsF "$3" /etc/apt/sources.list.d | wc -l)" -lt 2 ] || rm -f "/etc/apt/sources.list.d/$1.sources" "/etc/apt/keyrings/$1.gpg"
+}
+# A file with a known size: from [from] to [to] percent of the program's progress.
+fetch() { # address, file, from, to
+    local size pid
+    size=$(wget -q --spider -S "$1" 2>&1 | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')
+    wget -q -c -O "$2" "$1" & pid=$!
+    while kill -0 $pid 2>/dev/null; do
+        [ "$size" -gt 0 ] && echo "@progress $(($3 + $(stat -c %s "$2" 2>/dev/null || echo 0) * ($4 - $3) / size))"
+        sleep 2
+    done
+    wait $pid
+}
+user() { env VMABLE_ROOT=0 HOME=/home/ubuntu USER=ubuntu LOGNAME=ubuntu FLATPAK_GL_DRIVERS=host "$@"; }       # programs of Flatpak are the user's own
+flathub() {
+    [ -x /usr/bin/flatpak ] || get flatpak
+    user flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+}
+
+app_store() { get gnome-software gnome-software-plugin-flatpak flatpak; flathub; }
+app_chrome() {
+    source_of google-chrome https://dl.google.com/linux/linux_signing_key.pub "URIs: https://dl.google.com/linux/chrome-stable/deb/" \
+        "Suites: stable" "Components: main" "Architectures: arm64"
+    get google-chrome-stable
+    /usr/local/lib/vmable/launchers
+}
+# The only WPS for this processor is the one of WPS 365. Its maker has no signed archive: this very file, or none.
+app_wps() {
+    local f=$files/wps.deb size=798001700 pid
+    [ "$(stat -c %s $f 2>/dev/null)" = $size ] || {
+        wget -q -c -O $f https://pubwps-wps365-obs.wpscdn.cn/download/Linux/30327/wps-office_12.1.2.30327.AK.preread.sw.365_873366_arm64.deb & pid=$!
+        while kill -0 $pid 2>/dev/null; do echo "@progress $(($(stat -c %s $f 2>/dev/null || echo 0) * 50 / size))"; sleep 2; done
+        wait $pid
+    }
+    echo "9f775f9d62f75066df40a4715a7bb52157bfc02c4ccd8af7d3ec6b48854e85d0  $f" | sha256sum -c --quiet || { rm -f $f; return 1; }
+    get $f
+    rm -f $f
+}
+app_camera() { get gnome-snapshot; }
+app_obs() { get obs-studio; }
+app_trayscale() {
+    source_of tailscale https://pkgs.tailscale.com/stable/ubuntu/stonking.noarmor.gpg "URIs: https://pkgs.tailscale.com/stable/ubuntu" \
+        "Suites: stonking" "Components: main" "Architectures: arm64"
+    get tailscale
+    flathub
+    user flatpak install --user -y --noninteractive flathub dev.deedles.Trayscale
+}
+app_code() { first_from vmable-code https://packages.microsoft.com/keys/microsoft.asc https://packages.microsoft.com/repos/code stable code; }
+# Without what it only recommends: 500 MB of QEMU for a virtual machine, which needs /dev/kvm, and Android gives that to no app.
+app_claude() {
+    first_from vmable-claude https://downloads.claude.ai/claude-desktop/key.asc https://downloads.claude.ai/claude-desktop/apt/stable stable \
+        --no-install-recommends claude-desktop bubblewrap libayatana-appindicator3-1 openssh-client socat
+}
+app_antigravity() {
+    first_from vmable-antigravity https://us-central1-apt.pkg.dev/doc/repo-signing-key.gpg \
+        https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev antigravity-app-debian antigravity-app
+}
+app_git() { get git; }
+app_adb() { get adb; }                                  # Google's own is for PC processors only
+# Google makes Android Studio for Linux on PC processors only. Nearly all of it is Java: with JetBrains' Java for ARM, and their
+# libraries for ARM in the versions that this Studio has, it runs here. What builds an app (aapt2 and others) comes later from
+# Google, and only for PC processors.
+app_studio() {
+    local page address sum new=/opt/.android-studio.new java maven=https://repo1.maven.org/maven2 v
+    page=$(wget -qO- https://developer.android.com/studio | tr '\n' ' ')
+    address=$(grep -oE 'https://(edgedl\.me\.gvt1|dl\.google|redirector\.gvt1)\.com(/edgedl)?/android/studio/ide-zips/[0-9.]+/android-studio-[a-z0-9.-]+-linux\.tar\.gz' <<<"$page" | sed -n 1p) || true
+    [ -n "$address" ] || { echo "Google's page has no Android Studio for Linux"; return 1; }
+    sum=$(grep -oP "\Q${address##*/}\E\s*</button>.{0,200}?<td>\K[0-9a-f]{64}(?=</td>)" <<<"$page" | sed -n 1p)
+    rm -rf $new; mkdir $new
+    fetch "$address" $files/studio.tar.gz 0 45
+    echo "$sum  $files/studio.tar.gz" | sha256sum -c --quiet || { rm -f $files/studio.tar.gz; return 1; }
+    echo "@progress 50"
+    tar xzf $files/studio.tar.gz -C $new --strip-components=1 --no-same-owner
+    rm -f $files/studio.tar.gz
+    echo "@progress 75"
+    # 25.0.4.1+-16960414-b635.79: the version, and which build of it
+    java=$(sed -n 's/^JAVA_RUNTIME_VERSION="\([0-9.]*\)+.*-\(b[0-9.]*\)"$/jbr_jcef-\1-linux-aarch64-\2.tar.gz/p' $new/jbr/release)
+    [ -n "$java" ] || { echo "This Android Studio has an unknown Java"; return 1; }
+    java=https://cache-redirector.jetbrains.com/intellij-jbr/$java
+    fetch "$java" "$files/${java##*/}" 75 88
+    wget -qO- "$java.checksum" | (cd $files; sha512sum -c --quiet)
+    rm -rf $new/jbr; mkdir $new/jbr
+    tar xzf "$files/${java##*/}" -C $new/jbr --strip-components=1 --no-same-owner
+    rm -f "$files/${java##*/}"
+    python3 -I - $new $maven <<'P'
+import io, os, re, sys, urllib.request, zipfile
+studio, maven = sys.argv[1:]
+def get(url): return urllib.request.urlopen(url, timeout=60).read()
+def version(jar, name):          # the first text in the class that is a version: its length, then the text
+    text = zipfile.ZipFile(f"{studio}/lib/{jar}").read(name)
+    return next(v.decode() for n, v in re.findall(rb"\x01\x00(.)(\d+\.\d+\.\d+)", text, re.S) if n[0] == len(v))
+def put(url, inside, to):
+    os.makedirs(os.path.dirname(f"{studio}/lib/{to}"), exist_ok=True)
+    with open(f"{studio}/lib/{to}", "wb") as f:
+        f.write(zipfile.ZipFile(io.BytesIO(get(url))).read(inside))
+v = version("util-8.jar", "com/sun/jna/Version.class")
+put(f"{maven}/net/java/dev/jna/jna/{v}/jna-{v}.jar", "com/sun/jna/linux-aarch64/libjnidispatch.so", "jna/amd64/libjnidispatch.so")        # where studio.sh looks
+v = version("intellij.libraries.skiko.jar", "org/jetbrains/skiko/Version.class")
+put(f"{maven}/org/jetbrains/skiko/skiko-awt-runtime-linux-arm64/{v}/skiko-awt-runtime-linux-arm64-{v}.jar", "libskiko-linux-arm64.so", "skiko-awt-runtime-all/libskiko-linux-arm64.so")
+v = re.search(rb"<release>([\w.-]+)", get(f"{maven}/org/jetbrains/pty4j/pty4j/maven-metadata.xml"))[1].decode()
+put(f"{maven}/org/jetbrains/pty4j/pty4j/{v}/pty4j-{v}.jar", "resources/com/pty4j/native/linux/aarch64/libpty.so", "pty4j/linux/aarch64/libpty.so")
+P
+    # Sees at once when files change. The IDE looks for itself without it, only slower.
+    v=$(sed -n 's/^AI-\([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p' $new/build.txt)
+    wget -qO $files/fsnotifier "https://raw.githubusercontent.com/JetBrains/intellij-community/idea/$v/bin/linux/aarch64/fsnotifier" &&
+        install -m 755 $files/fsnotifier $new/bin/fsnotifier || echo "no fsnotifier for $v"
+    echo "@progress 96"
+    rm -rf /opt/android-studio; mv $new /opt/android-studio
+    install -d /usr/local/share/applications
+    cat >/usr/local/share/applications/android-studio.desktop <<'D'
+[Desktop Entry]
+Type=Application
+Name=Android Studio
+Comment=Google's development environment for Android
+Exec=/opt/android-studio/bin/studio.sh %f
+Icon=/opt/android-studio/bin/studio.svg
+Categories=Development;IDE;
+StartupWMClass=jetbrains-studio
+D
+}
+
+mkdir -p $files
+updated=
+for a; do
+    echo "@app $a"
+    have $a && { echo "@have $a"; continue; }
+    [ -n "$updated" ] || {
+        dpkg --force-confold --configure -a     # if Android ended the app in the middle of something
+        apt update
+        apt -f install
+        updated=1
+    }
+    said=$files/$a.log
+    ( set -eo pipefail; app_$a ) > >(tee $said) 2>&1       # not in an "if": that would switch off the -e
+    code=$?
+    if [ $code = 0 ] && have $a; then echo "@have $a"
+    else sleep 0.2; echo "@failed $a $(grep -v '^@' $said | grep . | tail -n 1)"; fi
+done
+rm -rf $files

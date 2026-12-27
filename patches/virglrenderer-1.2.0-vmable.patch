@@ -1,0 +1,322 @@
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -324,13 +324,18 @@
+          vkr_log("vkDeviceWaitIdle(%p) failed(%d)", dev, (int32_t)result);
+    }
+ 
+-   mtx_destroy(&dev->object_mutex);
+-
+    if (!list_is_empty(&dev->objects)) {
+       list_for_each_entry_safe (struct vkr_object, obj, &dev->objects, track_head)
+          vkr_device_object_destroy(ctx, dev, obj);
+    }
+ 
++   /* VMable: destroy the mutex only after the objects above are gone: removing them locks it
++    * (vkr_device_remove_object). glibc tolerates locking a destroyed mutex, Android bionic
++    * aborts ("FORTIFY: pthread_mutex_lock called on a destroyed mutex"), which killed
++    * virgl_render_server whenever a guest app quit with live Vulkan objects (gnome-initial-setup)
++    * and froze the guest display waiting on its fences. */
++   mtx_destroy(&dev->object_mutex);
++
+    list_for_each_entry_safe (struct vkr_queue, queue, &dev->queues, base.track_head)
+       vkr_queue_destroy(ctx, queue);
+ 
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -47,7 +47,51 @@
+    return true;
+ }
+ 
+-#if defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
++#if defined(__ANDROID__)
++#include <fcntl.h>
++#include <linux/dma-heap.h>
++#include <sys/ioctl.h>
++
++/* VMable: Arm's driver for Android imports dma-bufs but does not export memory. So shared memory comes from Android's
++ * own heaps, as if it were a udmabuf. A coherent type gets memory that the CPU does not cache. */
++static VkResult
++vkr_udmabuf_get_fd_info_from_allocation_info(struct vkr_physical_device *physical_dev,
++                                             const VkMemoryAllocateInfo *alloc_info,
++                                             int *out_udmabuf_fd,
++                                             VkImportMemoryFdInfoKHR *out_fd_info)
++{
++   static int uncached = -2;
++   if (uncached == -2)
++      uncached = open("/dev/dma_heap/system-uncached", O_RDONLY | O_CLOEXEC);
++
++   const VkMemoryPropertyFlags flags =
++      physical_dev->memory_properties.memoryTypes[alloc_info->memoryTypeIndex].propertyFlags;
++   const bool cached = flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++   struct dma_heap_allocation_data data = {
++      .len = align64(alloc_info->allocationSize, getpagesize()),
++      .fd_flags = O_RDWR | O_CLOEXEC,
++   };
++   if (ioctl(cached || uncached < 0 ? physical_dev->udmabuf_dev_fd : uncached, DMA_HEAP_IOCTL_ALLOC, &data)) {
++      vkr_log("DMA_HEAP_IOCTL_ALLOC of %llu failed (%s)", (unsigned long long)data.len, strerror(errno));
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++   const int fd = os_dupfd_cloexec(data.fd);
++   if (fd < 0) {
++      close(data.fd);
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++
++   *out_udmabuf_fd = data.fd;
++   *out_fd_info = (VkImportMemoryFdInfoKHR){
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++      .pNext = alloc_info->pNext,
++      .fd = fd,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   return VK_SUCCESS;
++}
++
++#elif defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
+ #include <fcntl.h>
+ #include <linux/udmabuf.h>
+ #include <sys/ioctl.h>
+@@ -261,6 +305,15 @@
+    VkExportMemoryAllocateInfo *export_info =
+       vkr_find_struct(alloc_info->pNext, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO);
+ 
++   /* VMable: a driver that cannot export memory (Arm's) refuses to import with such a request, too. The resource has the
++    * dma-buf already, nobody needs another export. */
++   if (export_info && res_info && !physical_dev->is_dma_buf_fd_export_supported) {
++      VkBaseInStructure *prev =
++         vkr_find_prev_struct(alloc_info, VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO);
++      prev->pNext = export_info->pNext;
++      export_info = NULL;
++   }
++
+    /* track if driver has requested export allocation */
+    const bool might_export = export_info && export_info->handleTypes;
+ 
+@@ -367,10 +420,25 @@
+          valid_fd_types |= 1 << VIRGL_RESOURCE_FD_DMABUF;
+    }
+ 
++#if defined(__ANDROID__)
++   /* Arm's driver imports whole pages only, and most images do not end at one. */
++   if (local_import_info.fd >= 0 &&
++       local_import_info.handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
++      alloc_info->allocationSize = align64(alloc_info->allocationSize, getpagesize());
++#endif
++
+    struct vkr_device_memory *mem = vkr_device_memory_create_and_add(ctx, args);
+    if (!mem) {
+-      if (local_import_info.fd >= 0)
++      if (local_import_info.fd >= 0) {
++         VkMemoryFdPropertiesKHR p = { .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR };
++         VkResult r = dev->proc_table.GetMemoryFdPropertiesKHR(
++            dev->base.handle.device, local_import_info.handleType, local_import_info.fd, &p);
++         vkr_log("import of %llu bytes (dma-buf: %lld) as memory type %u refused: %d; types it may have: %x (%d)",
++                 (unsigned long long)alloc_info->allocationSize,
++                 (long long)lseek(local_import_info.fd, 0, SEEK_END), mem_type_index, args->ret,
++                 p.memoryTypeBits, r);
+          close(local_import_info.fd);
++      }
+       if (gbm_bo)
+          vkr_gbm_bo_destroy(gbm_bo);
+       return;
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -234,6 +234,14 @@
+       physical_dev->gbm_device = vkr_physical_device_get_gbm_device();
+ 
+    physical_dev->udmabuf_dev_fd = -1;
++#ifdef __ANDROID__
++   /* VMable: see vkr_udmabuf_get_fd_info_from_allocation_info() */
++   static int heap = -2;
++   if (heap == -2)
++      heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
++   if (!physical_dev->is_dma_buf_fd_export_supported && physical_dev->EXT_external_memory_dma_buf)
++      physical_dev->udmabuf_dev_fd = heap;
++#endif
+    if (VKR_DEBUG(UDMABUF)) {
+       if (physical_dev->EXT_external_memory_dma_buf)
+          physical_dev->udmabuf_dev_fd = vkr_physical_device_get_udmabuf_dev_fd();
+--- a/src/venus/vkr_queue.c
++++ b/src/venus/vkr_queue.c
+@@ -11,6 +11,61 @@
+ #include "vkr_physical_device.h"
+ #include "vkr_queue_gen.h"
+ 
++#ifdef __ANDROID__
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdatomic.h>
++#include <sys/mman.h>
++#include <time.h>
++
++/* How busy the GPU is with our clients' work, for the app: Android tells it nothing about a Mali. The file that
++ * VKR_BUSY_FILE names holds the ns with a job pending so far and, during a job, when that began (CLOCK_MONOTONIC). */
++static struct {
++   pthread_mutex_t mutex;
++   int jobs;
++   uint64_t began;
++   _Atomic uint64_t *shown;
++} vkr_busy = { .mutex = PTHREAD_MUTEX_INITIALIZER };
++
++static void
++vkr_busy_open(void)
++{
++   static _Atomic uint64_t nowhere[2];
++   const char *path = getenv("VKR_BUSY_FILE");
++   const int fd = path ? open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600) : -1;
++   void *map = MAP_FAILED;
++   if (fd >= 0 && !ftruncate(fd, sizeof(nowhere)))
++      map = mmap(NULL, sizeof(nowhere), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++   if (fd >= 0)
++      close(fd);
++   vkr_busy.shown = map == MAP_FAILED ? nowhere : map;
++}
++
++static void
++vkr_busy_add(int jobs)
++{
++   static pthread_once_t once = PTHREAD_ONCE_INIT;
++   pthread_once(&once, vkr_busy_open);
++
++   struct timespec t;
++   clock_gettime(CLOCK_MONOTONIC, &t);
++   const uint64_t now = t.tv_sec * 1000000000ull + t.tv_nsec;
++
++   pthread_mutex_lock(&vkr_busy.mutex);
++   const int before = vkr_busy.jobs;
++   vkr_busy.jobs += jobs;
++   if (!before && vkr_busy.jobs) {
++      atomic_store(&vkr_busy.shown[1], vkr_busy.began = now);
++   } else if (before && !vkr_busy.jobs) {
++      atomic_store(&vkr_busy.shown[1], 0);
++      atomic_fetch_add(&vkr_busy.shown[0], now - vkr_busy.began);
++   }
++   pthread_mutex_unlock(&vkr_busy.mutex);
++}
++#else
++#define vkr_busy_add(jobs)
++#endif
++
+ static struct vkr_queue_sync *
+ vkr_device_alloc_queue_sync(struct vkr_device *dev,
+                             uint32_t fence_flags,
+@@ -71,6 +126,7 @@
+ vkr_queue_sync_retire(struct vkr_queue *queue, struct vkr_queue_sync *sync)
+ {
+    TRACE_FUNC();
++   vkr_busy_add(-1);
+    queue->context->retire_fence(queue->context->ctx_id, sync->ring_idx, sync->fence_id);
+    vkr_device_free_queue_sync(queue->device, sync);
+ }
+@@ -104,6 +160,7 @@
+    }
+ 
+    mtx_lock(&queue->sync_thread.mutex);
++   vkr_busy_add(1);
+    list_addtail(&sync->head, &queue->sync_thread.syncs);
+    cnd_signal(&queue->sync_thread.cond);
+    mtx_unlock(&queue->sync_thread.mutex);
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -7637,6 +7637,17 @@
+    if (!vrend_winsys_has_gl_colorspace())
+       clear_feature(feat_srgb_write_control) ;
+ 
++   /* VMable: on GLES hosts (Android/Adreno) dual-source blending is advertised from
++    * GL_EXT_blend_func_extended, but the shaders vrend emits for it (outputs without a
++    * layout, bound with glBindFragDataLocationIndexedEXT) are rejected by the Adreno
++    * compiler ("Output fsout_c1 location ... exceeds max allowed"). gnome-shell then has its
++    * draws dropped and the desktop stays black. Hide the feature: guests fall back to normal
++    * blending and every output gets an explicit layout(location). */
++   if (gles && has_feature(feat_dual_src_blend) && !getenv("VMABLE_VIRGL_DUAL_SRC")) {
++      virgl_info("GLES host: dual-source blending disabled\n");
++      clear_feature(feat_dual_src_blend);
++   }
++
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, (GLint *) &vrend_state.max_draw_buffers);
+ 
+    /* For testing we need to know maximum */
+--- a/vtest/vtest.h
++++ b/vtest/vtest.h
+@@ -112,6 +112,7 @@
+ int vtest_drm_sync_query(uint32_t length_dw);
+ int vtest_drm_sync_transfer(uint32_t length_dw);
+ int vtest_resource_export_fd(uint32_t length_dw);
++int vtest_resource_import_dmabuf(uint32_t length_dw);
+ 
+ void vtest_set_max_length(uint32_t length);
+ 
+--- a/vtest/vtest_protocol.h
++++ b/vtest/vtest_protocol.h
+@@ -94,6 +94,13 @@
+ #define VCMD_DRM_SYNC_TRANSFER 37
+ #define VCMD_RESOURCE_EXPORT_FD 38
+ 
++/* VMable: use memory that comes from elsewhere on the same machine (a screen buffer, another program's window).
++ * Request: size, then the dma-buf as an fd. Reply: the resource's id. */
++#define VCMD_RESOURCE_IMPORT_DMABUF 64
++#define VCMD_RESOURCE_IMPORT_DMABUF_SIZE 2
++#define VCMD_RESOURCE_IMPORT_DMABUF_SIZE_LO 0
++#define VCMD_RESOURCE_IMPORT_DMABUF_SIZE_HI 1
++
+ #define VCMD_RES_CREATE_SIZE 10
+ #define VCMD_RES_CREATE_RES_HANDLE 0 /* must be 0 since protocol version 3 */
+ #define VCMD_RES_CREATE_TARGET 1
+--- a/vtest/vtest_renderer.c
++++ b/vtest/vtest_renderer.c
+@@ -3057,3 +3057,45 @@
+ {
+    renderer.max_length = length;
+ }
++
++int vtest_resource_import_dmabuf(UNUSED uint32_t length_dw)
++{
++   struct vtest_context *ctx = vtest_get_current_context();
++   uint32_t req[VCMD_RESOURCE_IMPORT_DMABUF_SIZE];
++   uint32_t resp_buf[VTEST_HDR_SIZE + 1];
++
++   int ret = ctx->input->read(ctx->input, req, sizeof(req));
++   if (ret != sizeof(req))
++      return -1;
++   const int fd = vtest_receive_fd(ctx->input->data.fd);
++   if (fd < 0)
++      return fd;
++
++   struct vtest_resource *res = vtest_new_resource(0);
++   if (!res) {
++      close(fd);
++      return -ENOMEM;
++   }
++   const struct virgl_renderer_resource_import_blob_args args = {
++      .res_handle = res->res_id,
++      .blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D,
++      .fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF,
++      .fd = fd,
++      .size = req[VCMD_RESOURCE_IMPORT_DMABUF_SIZE_LO] |
++              (uint64_t)req[VCMD_RESOURCE_IMPORT_DMABUF_SIZE_HI] << 32,
++   };
++   ret = virgl_renderer_resource_import_blob(&args);
++   if (ret) {
++      close(fd);
++      vtest_unref_resource(res);
++      return report_failed_call("virgl_renderer_resource_import_blob", ret);
++   }
++   virgl_renderer_ctx_attach_resource(ctx->ctx_id, res->res_id);
++   util_hash_table_set(ctx->resource_table, intptr_to_pointer(res->res_id), res);
++
++   resp_buf[VTEST_CMD_LEN] = 1;
++   resp_buf[VTEST_CMD_ID] = VCMD_RESOURCE_IMPORT_DMABUF;
++   resp_buf[VTEST_CMD_DATA_START] = res->res_id;
++   ret = vtest_block_write(ctx->out_fd, resp_buf, sizeof(resp_buf));
++   return ret < 0 ? ret : 0;
++}
+--- a/vtest/vtest_server.c
++++ b/vtest/vtest_server.c
+@@ -730,6 +730,7 @@
+    HANDLER(DRM_SYNC_TRANSFER,           drm_sync_transfer,         true   ),
+ #endif /* ENABLE_DRM */
+    HANDLER(RESOURCE_EXPORT_FD,          resource_export_fd,        true   ),
++   HANDLER(RESOURCE_IMPORT_DMABUF,      resource_import_dmabuf,    true   ),
+ };
+ 
+ static int vtest_client_dispatch_commands(struct vtest_client *client)

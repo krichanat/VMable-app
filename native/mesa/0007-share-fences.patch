@@ -1,0 +1,224 @@
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index 1eb9dc4..fa2f96e 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -1340,20 +1340,9 @@ dri2_create_context(struct _egl_display *disp, struct _egl_config *conf,
+    if (!dri2_ctx->dri_context)
+       goto cleanup;
+ 
+-   if (disp->Platform == _EGL_PLATFORM_WAYLAND) {
+-      const char *renderer = NULL;
+-      const bool is_kgsl_fd740 =
+-         dri2_dpy->driver_name && strcmp(dri2_dpy->driver_name, "kgsl") == 0 &&
+-         dri_query_renderer_string(dri2_dpy->dri_screen_render_gpu,
+-                                   __DRI2_RENDERER_DEVICE_ID, &renderer) == 0 &&
+-         renderer && strcmp(renderer, "FD740") == 0;
+-
+-      /* Wait for FD740 rendering before handing its dma-buf to an
+-       * implicit-sync Wayland compositor.
+-       */
+-      dri_disable_present_wait_fence(dri2_ctx->dri_context,
+-         debug_get_bool_option("MESA_DRI3_DISABLE_PRESENT_WAIT_FENCE", !is_kgsl_fd740));
+-   }
++   /* This compositor waits for its own fence before it shows a frame. */
++   if (dri2_dpy->screen_tells_busy)
++      dri_disable_present_wait_fence(dri2_ctx->dri_context, true);
+ 
+    mtx_unlock(&dri2_dpy->lock);
+ 
+diff --git a/src/egl/drivers/dri2/platform_drm.c b/src/egl/drivers/dri2/platform_drm.c
+index 45e5448..fd5d5f4 100644
+--- a/src/egl/drivers/dri2/platform_drm.c
++++ b/src/egl/drivers/dri2/platform_drm.c
+@@ -410,7 +410,10 @@ dri2_drm_swap_buffers(struct _egl_display *disp, struct _egl_surface *draw,
+     * unmarshalling thread is idle otherwise it might concurrently
+     * call get_back_bo (eg: through dri2_drm_image_get_buffers).
+     */
+-   dri2_flush_drawable_for_swapbuffers(disp, draw);
++   dri2_flush_drawable_for_swapbuffers_flags(
++      disp, draw,
++      dri2_dpy->screen_tells_busy ? __DRI2_NOTHROTTLE_SWAPBUFFER
++                                  : __DRI2_THROTTLE_SWAPBUFFER);
+    dri_invalidate_drawable(dri2_surf->dri_drawable);
+ 
+    /* Make sure we have a back buffer in case we're swapping without
+diff --git a/src/freedreno/drm/freedreno_bo.c b/src/freedreno/drm/freedreno_bo.c
+index cb6f523..e29f0a2 100644
+--- a/src/freedreno/drm/freedreno_bo.c
++++ b/src/freedreno/drm/freedreno_bo.c
+@@ -797,6 +797,37 @@ cleanup_fences(struct fd_bo *bo)
+    }
+ }
+ 
++/**
++ * Attach the fences of what was submitted so far to the BO's dma-buf, where the
++ * others who have it look for them.  Kernel drivers with implicit sync do this
++ * themselves, KGSL does not.  Returns false if it was not possible: nobody else
++ * can tell then when the BO is ready, so the caller has to wait for it.
++ */
++bool
++fd_bo_share_fences(struct fd_bo *bo)
++{
++   if (!bo->funcs->share_fence)
++      return false;
++
++   bo_flush(bo);
++
++   simple_mtx_lock(&fence_lock);
++   cleanup_fences(bo);
++   unsigned nr = bo->nr_fences;
++   struct fd_fence *fences[nr];
++   for (unsigned i = 0; i < nr; i++)
++      fences[i] = fd_fence_ref_locked(bo->fences[i]);
++   simple_mtx_unlock(&fence_lock);
++
++   bool shared = true;
++   for (unsigned i = 0; i < nr; i++) {
++      shared = shared && bo->funcs->share_fence(bo, fences[i]);
++      fd_fence_del(fences[i]);
++   }
++
++   return shared;
++}
++
+ void
+ fd_bo_add_fence(struct fd_bo *bo, struct fd_fence *fence)
+ {
+diff --git a/src/freedreno/drm/freedreno_drmif.h b/src/freedreno/drm/freedreno_drmif.h
+index bdf1dde..b3b03c6 100644
+--- a/src/freedreno/drm/freedreno_drmif.h
++++ b/src/freedreno/drm/freedreno_drmif.h
+@@ -327,6 +327,7 @@ void *fd_bo_map(struct fd_bo *bo);
+ void fd_bo_upload(struct fd_bo *bo, void *src, unsigned off, unsigned len);
+ bool fd_bo_prefer_upload(struct fd_bo *bo, unsigned len);
+ int fd_bo_cpu_prep(struct fd_bo *bo, struct fd_pipe *pipe, uint32_t op);
++bool fd_bo_share_fences(struct fd_bo *bo);
+ bool fd_bo_is_cached(struct fd_bo *bo);
+ void fd_bo_set_metadata(struct fd_bo *bo, void *metadata, uint32_t metadata_size);
+ int fd_bo_get_metadata(struct fd_bo *bo, void *metadata, uint32_t metadata_size);
+diff --git a/src/freedreno/drm/freedreno_priv.h b/src/freedreno/drm/freedreno_priv.h
+index 8feab99..252f3b8 100644
+--- a/src/freedreno/drm/freedreno_priv.h
++++ b/src/freedreno/drm/freedreno_priv.h
+@@ -426,6 +426,12 @@ struct fd_bo_funcs {
+    int (*dmabuf)(struct fd_bo *bo);
+    int (*sync_to_gpu)(struct fd_bo *bo);
+ 
++   /**
++    * Optional, for kernel drivers without implicit sync: attach the fence to
++    * the dma-buf, as that of a writer.
++    */
++   bool (*share_fence)(struct fd_bo *bo, struct fd_fence *fence);
++
+    /**
+     * Optional hook that is called before ->destroy().  In the case of
+     * batch deletes (such as BO cache cleanup or cleaning up a submit)
+diff --git a/src/freedreno/drm/kgsl/kgsl_bo.c b/src/freedreno/drm/kgsl/kgsl_bo.c
+index 1c49cfd..845a790 100644
+--- a/src/freedreno/drm/kgsl/kgsl_bo.c
++++ b/src/freedreno/drm/kgsl/kgsl_bo.c
+@@ -3,6 +3,7 @@
+ #include "util/os_mman.h"
+ 
+ #include <linux/dma-heap.h>
++#include "drm-uapi/dma-buf.h"
+ #include <poll.h>
+ 
+ static uint64_t
+@@ -185,6 +186,29 @@ kgsl_bo_sync_to_gpu(struct fd_bo *bo)
+     return obj_ret;
+ }
+ 
++static bool
++kgsl_bo_share_fence(struct fd_bo *bo, struct fd_fence *fence)
++{
++    struct kgsl_bo *kgsl_bo = to_kgsl_bo(bo);
++
++    if (kgsl_bo->bo_type != KGSL_BO_IMPORT || kgsl_bo->import_fd < 0)
++        return false;
++
++    struct dma_buf_import_sync_file req = {
++        .flags = DMA_BUF_SYNC_WRITE,
++        .fd = kgsl_timestamp_to_fd(fence->pipe, fence->kfence),
++    };
++    if (req.fd < 0)
++        return false;
++
++    /* Linux 6.0 and later. */
++    int ret = kgsl_pipe_safe_ioctl(kgsl_bo->import_fd,
++                                   DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &req);
++    close(req.fd);
++
++    return ret == 0;
++}
++
+ static const struct fd_bo_funcs bo_funcs = {
+     .iova = kgsl_bo_iova,
+     .set_name = kgsl_bo_set_name,
+@@ -195,6 +219,7 @@ static const struct fd_bo_funcs bo_funcs = {
+     .destroy = kgsl_bo_destroy,
+     .dmabuf = kgsl_bo_dmabuf,
+     .sync_to_gpu = kgsl_bo_sync_to_gpu,
++    .share_fence = kgsl_bo_share_fence,
+ };
+ 
+ /* Size is not used by KGSL */
+diff --git a/src/freedreno/drm/kgsl/kgsl_priv.h b/src/freedreno/drm/kgsl/kgsl_priv.h
+index ed9fc80..25f6b49 100644
+--- a/src/freedreno/drm/kgsl/kgsl_priv.h
++++ b/src/freedreno/drm/kgsl/kgsl_priv.h
+@@ -56,5 +56,6 @@ struct fd_bo *kgsl_bo_from_dmabuf(struct fd_device *dev, int fd);
+ struct fd_bo *kgsl_bo_from_handle(struct fd_device *dev, uint32_t size, uint32_t handle);
+ void kgsl_bo_close_handle(struct fd_bo *bo);
+ int kgsl_bo_wait_dmabuf(struct fd_bo *bo, uint32_t op);
++int kgsl_timestamp_to_fd(struct fd_pipe *pipe, uint32_t timestamp);
+ 
+ #endif
+diff --git a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+index 8af845b..d5213fd 100644
+--- a/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
++++ b/src/freedreno/drm/kgsl/kgsl_ringbuffer_sp.c
+@@ -1,8 +1,8 @@
+ #include "kgsl_priv.h"
+ #include "freedreno_ringbuffer_sp.h"
+ 
+-static int
+-timestamp_to_fd(struct fd_pipe *pipe, uint32_t timestamp)
++int
++kgsl_timestamp_to_fd(struct fd_pipe *pipe, uint32_t timestamp)
+ {
+     int fd;
+     struct kgsl_pipe *kgsl_pipe = to_kgsl_pipe(pipe);
+@@ -110,7 +110,7 @@ flush_submit_list(struct list_head *submit_list)
+     fd_submit->out_fence->kfence = req.timestamp;
+ 
+     if (fd_submit->out_fence->use_fence_fd) {
+-        int fd = timestamp_to_fd(pipe, req.timestamp);
++        int fd = kgsl_timestamp_to_fd(pipe, req.timestamp);
+         if (fd < 0) {
+             ret = -errno;
+             ERROR_MSG("Failed to create sync file for timestamp (%s)", strerror(-ret));
+diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
+index c4e2245..a2b7377 100644
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -768,13 +768,14 @@ fd_flush_resource(struct pipe_context *pctx, struct pipe_resource *prsc)
+ 
+    /* KGSL does not attach Mesa's tracked render fence to an exported dma-buf.
+     * If the window-system path is not carrying the next submission's native
+-    * fence explicitly, wait here before handing the resource to an
+-    * implicit-sync consumer.  The explicit Present-fence path avoids this
+-    * per-frame CPU stall. The compatibility opt-out restores the previous
+-    * window-system behavior without changing resource submission or API fences.
++    * fence explicitly, attach it here before handing the resource to an
++    * implicit-sync consumer, or wait where the kernel cannot do that.  The
++    * explicit Present-fence path avoids this per-frame CPU stall. The
++    * compatibility opt-out restores the previous window-system behavior
++    * without changing resource submission or API fences.
+     */
+    if (ctx->screen->is_kgsl && !ctx->explicit_present_fence &&
+-       !ctx->disable_present_wait_fence)
++       !ctx->disable_present_wait_fence && !fd_bo_share_fences(rsc->bo))
+       fd_resource_wait(ctx, rsc, FD_BO_PREP_READ);
+ }
+ 

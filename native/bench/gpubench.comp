@@ -1,0 +1,48 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+#extension GL_EXT_control_flow_attributes : enable
+// One test of gpubench.c for each T. The results are written where nobody can foresee that they are not needed.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) buffer A { vec4 a[]; };
+layout(std430, binding = 1) buffer B { vec4 b[]; };
+layout(binding = 2) uniform sampler2D img;
+layout(push_constant) uniform P { uint loops; float k; };
+#if T == 7
+shared vec4 s[64];
+#endif
+#define EIGHT(x) x x x x x x x x
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * 65536u;
+    vec4 r = vec4(float(i & 1023u) * k) + vec4(0, 1, 2, 3) * k;
+#if T == 0      // 32 bit floats, few registers: 8 x 2 x 4 x 2
+    vec4 q = r + k;
+    for (uint n = 0; n < loops; n++) { EIGHT(r = r * q + k; q = q * r + k;) }
+    r += q;
+#elif T == 1    // 16 bit floats
+    f16vec4 x = f16vec4(r), y = f16vec4(r + k); float16_t h = float16_t(k);
+    for (uint n = 0; n < loops; n++) { EIGHT(x = x * y + h; y = y * x + h;) }
+    r = vec4(x + y);
+#elif T == 2    // 32 bit floats, many registers: 16 x 4 x 2
+    vec4 v[16];
+    [[unroll]] for (int j = 0; j < 16; j++) v[j] = r + float(j) * k;
+    for (uint n = 0; n < loops; n++) [[unroll]] for (int j = 0; j < 16; j++) v[j] = v[j] * v[(j + 7) & 15] + v[(j + 3) & 15] * k;
+    [[unroll]] for (int j = 0; j < 16; j++) r += v[j];
+#elif T == 3    // 32 bit integers: 8 x 4 x 3
+    uvec4 u = uvec4(i) + uvec4(1, 2, 3, 4);
+    for (uint n = 0; n < loops; n++) { EIGHT(u = (u * 1664525u + 1013904223u) ^ u.yzwx;) }
+    r = vec4(u);
+#elif T == 4    // 1/sqrt, sin, exp2: 4 x 3 x 4
+    for (uint n = 0; n < loops; n++) { r = inversesqrt(abs(r) + 1.0); r = sin(r + k); r = exp2(r); r = inversesqrt(abs(r) + 1.0); r = sin(r + k); r = exp2(r);
+        r = inversesqrt(abs(r) + 1.0); r = sin(r + k); r = exp2(r); r = inversesqrt(abs(r) + 1.0); r = sin(r + k); r = exp2(r); }
+#elif T == 5    // memory: 32 bytes each
+    b[i] = a[i] * k; return;
+#elif T == 6    // a blur: 16 filtered samples
+    vec2 at = vec2(i & 1023u, i >> 10) / 1024.0 + k;
+    for (uint n = 0; n < loops; n++) [[unroll]] for (int j = 0; j < 16; j++) r += textureLod(img, at + vec2(j & 3, j >> 2) * 0.0013 + float(n) * 0.01, 0.0);
+#elif T == 7    // neighbours through shared memory: 2 barriers each
+    s[gl_LocalInvocationIndex] = r;
+    for (uint n = 0; n < loops; n++) { barrier(); r = r * k + s[(gl_LocalInvocationIndex + 1u + n) & 63u]; barrier(); s[gl_LocalInvocationIndex] = r; }
+#endif
+    b[i & 0xfffffu] = r;
+}

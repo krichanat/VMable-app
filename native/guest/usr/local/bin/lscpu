@@ -1,0 +1,9 @@
+#!/bin/bash
+# lscpu tells the kinds of cores apart, and programs that only want to know what processor this is (Resources) take the first kind,
+# the smallest, for all of it. So the whole one comes first here. With options: Ubuntu's lscpu as it is.
+name=$(sed -n '/^model name\s*: /{s///p;q}' /proc/cpuinfo)
+[ $# = 0 ] && [ -n "$name" ] || exec /usr/bin/lscpu "$@"
+/usr/bin/lscpu | awk -v name="$name" -v cores="$(nproc --all)" -v khz="$(sort -n /sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq | tail -1)" '
+    /^Vendor ID:/ && !done { row = "%-40s %s\n"; done = 1
+        printf row row row row row, "Model name:", name, "Thread(s) per core:", 1, "Core(s) per socket:", cores, "Socket(s):", 1, "CPU max MHz:", sprintf("%.4f", khz / 1000) }
+    { print }'

@@ -1,0 +1,37 @@
+diff --git a/src/gallium/frontends/dri/loader_dri3_helper.c b/src/gallium/frontends/dri/loader_dri3_helper.c
+index 035e410..772eea7 100644
+--- a/src/gallium/frontends/dri/loader_dri3_helper.c
++++ b/src/gallium/frontends/dri/loader_dri3_helper.c
+@@ -716,6 +716,7 @@ dri3_handle_present_event(struct loader_dri3_drawable *draw,
+    case XCB_PRESENT_EVENT_CONFIGURE_NOTIFY: {
+       xcb_present_configure_notify_event_t *ce = (void *) ge;
+       if (ce->pixmap_flags & PresentWindowDestroyed) {
++         draw->window_destroyed = true;
+          free(ge);
+          return false;
+       }
+@@ -808,6 +809,10 @@ dri3_wait_for_event_locked(struct loader_dri3_drawable *draw,
+    xcb_generic_event_t *ev;
+    xcb_present_generic_event_t *ge;
+ 
++   /* The server says once that the window is gone, and nothing after that. */
++   if (draw->window_destroyed)
++      return false;
++
+    xcb_flush(draw->conn);
+ 
+    /* Only have one thread waiting for events at a time */
+diff --git a/src/gallium/frontends/dri/loader_dri3_helper.h b/src/gallium/frontends/dri/loader_dri3_helper.h
+index 8edad0b..617098f 100644
+--- a/src/gallium/frontends/dri/loader_dri3_helper.h
++++ b/src/gallium/frontends/dri/loader_dri3_helper.h
+@@ -196,6 +196,9 @@ struct loader_dri3_drawable {
+    cnd_t event_cnd;
+    unsigned last_special_event_sequence;
+    bool has_event_waiter;
++
++   /* No more events will come */
++   bool window_destroyed;
+ };
+ 
+ PUBLIC void

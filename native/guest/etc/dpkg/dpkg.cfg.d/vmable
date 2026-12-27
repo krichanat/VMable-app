@@ -1,0 +1,2 @@
+# no sync after every file: as fast as an installer
+force-unsafe-io

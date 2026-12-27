@@ -1,0 +1,4 @@
+#!/bin/bash
+# What PackageKit shows on the boot screen of a PC while it installs updates goes to the app instead, which is our boot screen.
+[[ $1 == system-update && $2 == --progress=* ]] && echo "@update ${2#*=}" >"$VMABLE_SAYS"
+exit 0

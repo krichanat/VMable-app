@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.freedesktop.PackageKit
+Exec=/usr/bin/env VMABLE_ROOT=1 HOME=/root USER=root LOGNAME=root /usr/libexec/packagekitd

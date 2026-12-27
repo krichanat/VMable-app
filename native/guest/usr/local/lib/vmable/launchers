@@ -1,0 +1,10 @@
+#!/bin/sh
+# Chrome and its relatives find cameras through PipeWire only when told to (chrome://flags, "PipeWire Camera support"), and
+# there is no other camera here. And they look for a video chip only on PCI, unless told where (/dev/dri/renderD0; the driver:
+# native/decoder/vmable-va.c). Their icons do both: copies in /usr/local, which count before the packages' own.
+from=/usr/share/applications to=/usr/local/share/applications
+mkdir -p $to
+grep -l '^# From VMable' $to/*.desktop 2>/dev/null | xargs -r rm
+grep -lE '^Exec=[^ ]*/(google-chrome|chromium|brave-browser|microsoft-edge|vivaldi)' $from/*.desktop 2>/dev/null | while read -r f; do
+    sed 's/^Exec=[^ ]*/& --enable-features=WebRtcPipeWireCamera --hardware-video-device-path=\/dev\/dri\/renderD0/; 1i # From VMable, made anew at every start (usr/local/lib/vmable/launchers).' "$f" >"$to/${f##*/}"
+done

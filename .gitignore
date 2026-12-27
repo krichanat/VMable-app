@@ -1,0 +1,41 @@
+# Windows media and VM disks: not redistributable, multi-GB
+/dl/
+/images/
+/vm/
+*.iso
+*.esd
+*.wim
+*.qcow2
+*.vhdx
+# build outputs (rebuild with scripts/)
+/third_party/
+/tools/
+/firmware/*.fd
+/firmware/src/basetools.log
+/firmware/src/fw.log
+/firmware/src/edk2/Build/
+/firmware/src/edk2/Conf/*.txt
+/firmware/src/edk2/BaseTools/Source/C/bin/
+/firmware/src/edk2/BaseTools/Source/C/libs/
+/firmware/src/edk2/BaseTools/Source/C/**/*.o
+/firmware/src/edk2/BaseTools/Source/C/**/*.d
+/android/app/src/main/jniLibs/
+/android/app/src/main/assets/firmware/
+/android/.gradle/
+/android/**/build/
+/android/local.properties
+/android/.kotlin/
+*.log
+__pycache__/
+/qemu/
+/firmware/src/edk2/
+/firmware/src/*.log
+/android/app/.cxx/
+
+# local build handed to the tablet
+/VMable-latest.apk
+/logs/
+# native Ubuntu mode: built by scripts/build-vmrun.sh and scripts/push-guest.sh
+/native/build/
+/android/app/src/debug/jniLibs/
+/android/app/src/main/assets/native/

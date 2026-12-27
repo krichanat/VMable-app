@@ -1,0 +1,4423 @@
+diff -ruN a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+--- a/accel/tcg/cpu-exec.c	2026-02-13 11:45:56.000000000 +0700
++++ b/accel/tcg/cpu-exec.c	2026-12-25 15:59:14.466452371 +0700
+@@ -210,6 +210,22 @@
+     return qht_lookup_custom(&tb_ctx.htable, &desc, h, tb_lookup_cmp);
+ }
+ 
++/* VMable: remember @tb for @pc; what was there moves to the second place. */
++static inline void tb_jmp_cache_add(CPUJumpCache *jc, uint32_t h, vaddr pc,
++                                    TranslationBlock *tb)
++{
++    TranslationBlock *old = qatomic_read(&jc->array[h].tb);
++
++    qatomic_set(&jc->array[h ^ 1].tb, NULL);
++    jc->array[h ^ 1].pc = jc->array[h].pc;
++    jc->array[h ^ 1].gen = jc->array[h].gen;
++    qatomic_set(&jc->array[h ^ 1].tb, old);
++
++    jc->array[h].pc = pc;
++    jc->array[h].gen = qatomic_read(&jc->gen);
++    qatomic_set(&jc->array[h].tb, tb);
++}
++
+ /**
+  * tb_lookup:
+  * @cpu: CPU that will execute the returned translation block
+@@ -236,13 +252,16 @@
+     hash = tb_jmp_cache_hash_func(s.pc);
+     jc = cpu->tb_jmp_cache;
+ 
+-    tb = qatomic_read(&jc->array[hash].tb);
+-    if (likely(tb &&
+-               jc->array[hash].pc == s.pc &&
+-               tb->cs_base == s.cs_base &&
+-               tb->flags == s.flags &&
+-               tb_cflags(tb) == s.cflags)) {
+-        goto hit;
++    for (int way = 0; way < 2; way++) {
++        tb = qatomic_read(&jc->array[hash ^ way].tb);
++        if (likely(tb &&
++                   jc->array[hash ^ way].pc == s.pc &&
++                   jc->array[hash ^ way].gen == qatomic_read(&jc->gen) &&
++                   tb->cs_base == s.cs_base &&
++                   tb->flags == s.flags &&
++                   tb_cflags(tb) == s.cflags)) {
++            goto hit;
++        }
+     }
+ 
+     tb = tb_htable_lookup(cpu, s);
+@@ -250,8 +269,7 @@
+         return NULL;
+     }
+ 
+-    jc->array[hash].pc = s.pc;
+-    qatomic_set(&jc->array[hash].tb, tb);
++    tb_jmp_cache_add(jc, hash, s.pc, tb);
+ 
+ hit:
+     /*
+@@ -386,6 +404,30 @@
+     cpu->neg.can_do_io = true;
+ 
+     TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
++
++    /*
++     * VMable: every indirect jump, call through a pointer and return of the guest comes by here.
++     * The usual case in registers only: passing the struct on makes the CPU wait for the fields it
++     * has just stored (they are read back wider than they were written).
++     */
++    if (likely(QTAILQ_EMPTY(&cpu->breakpoints) &&
++               !qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC))) {
++        const vaddr pc = s.pc;
++        const uint64_t cs_base = s.cs_base;
++        const uint32_t flags = s.flags, cflags = curr_cflags(cpu);
++        const uint32_t h = tb_jmp_cache_hash_func(pc);
++        CPUJumpCache *jc = cpu->tb_jmp_cache;
++        const unsigned long gen = qatomic_read(&jc->gen);
++
++        for (int way = 0; way < 2; way++) {
++            tb = qatomic_read(&jc->array[h ^ way].tb);
++            if (likely(jc->array[h ^ way].pc == pc && jc->array[h ^ way].gen == gen && tb &&
++                       tb->cs_base == cs_base && tb->flags == flags && tb_cflags(tb) == cflags)) {
++                return tb->tc.ptr;
++            }
++        }
++    }
++
+     s.cflags = curr_cflags(cpu);
+ 
+     if (check_for_breakpoints(cpu, s.pc, &s.cflags)) {
+@@ -976,8 +1018,7 @@
+                  */
+                 h = tb_jmp_cache_hash_func(s.pc);
+                 jc = cpu->tb_jmp_cache;
+-                jc->array[h].pc = s.pc;
+-                qatomic_set(&jc->array[h].tb, tb);
++                tb_jmp_cache_add(jc, h, s.pc, tb);
+             }
+ 
+ #ifndef CONFIG_USER_ONLY
+diff -ruN a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+--- a/accel/tcg/cputlb.c	2026-02-13 11:45:56.000000000 +0700
++++ b/accel/tcg/cputlb.c	2026-12-11 19:19:52.553275030 +0700
+@@ -92,6 +92,9 @@
+ 
+ #define ALL_MMUIDX_BITS ((1 << NB_MMU_MODES) - 1)
+ 
++/* VMable: broadcast TLB invalidations and the rendezvous they cost (target/arm/tcg/tlb-insns.c) */
++uint64_t vmable_tlbi_bcast, vmable_tlb_rdv;
++
+ static inline size_t tlb_n_entries(CPUTLBDescFast *fast)
+ {
+     return (fast->mask >> CPU_TLB_ENTRY_BITS) + 1;
+diff -ruN a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+--- a/accel/tcg/tb-jmp-cache.h	2026-02-13 11:45:56.000000000 +0700
++++ b/accel/tcg/tb-jmp-cache.h	2026-12-25 15:48:42.028408278 +0700
+@@ -12,7 +12,14 @@
+ #include "qemu/rcu.h"
+ #include "exec/cpu-common.h"
+ 
+-#define TB_JMP_CACHE_BITS 12
++/*
++ * VMable: upstream has 4096 entries, 64 per guest page, one TB each. The interpreter loops of a
++ * desktop (Python, GJS) have more hot jump targets per page than that, and two that share an entry
++ * evict each other on every round, each time going through the slow hash table. So: more entries,
++ * two places for each address (hash and hash ^ 1), and a generation number so that emptying the
++ * cache (every TLB flush does it) is one store.
++ */
++#define TB_JMP_CACHE_BITS 14
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+ 
+ /*
+@@ -24,9 +31,11 @@
+  */
+ typedef struct CPUJumpCache {
+     struct rcu_head rcu;
++    unsigned long gen;          /* entries of another generation are empty */
+     struct {
+         TranslationBlock *tb;
+         vaddr pc;
++        unsigned long gen;
+     } array[TB_JMP_CACHE_SIZE];
+ } CPUJumpCache;
+ 
+diff -ruN a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+--- a/accel/tcg/tb-maint.c	2026-02-13 11:45:56.000000000 +0700
++++ b/accel/tcg/tb-maint.c	2026-12-25 15:48:42.029530860 +0700
+@@ -906,8 +906,10 @@
+         CPU_FOREACH(cpu) {
+             CPUJumpCache *jc = cpu->tb_jmp_cache;
+ 
+-            if (qatomic_read(&jc->array[h].tb) == tb) {
+-                qatomic_set(&jc->array[h].tb, NULL);
++            for (int way = 0; way < 2; way++) {
++                if (qatomic_read(&jc->array[h ^ way].tb) == tb) {
++                    qatomic_set(&jc->array[h ^ way].tb, NULL);
++                }
+             }
+         }
+     }
+diff -ruN a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+--- a/accel/tcg/translate-all.c	2026-02-13 11:45:56.000000000 +0700
++++ b/accel/tcg/translate-all.c	2026-12-25 15:48:42.029360539 +0700
+@@ -634,7 +634,5 @@
+         return;
+     }
+ 
+-    for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+-        qatomic_set(&jc->array[i].tb, NULL);
+-    }
++    qatomic_inc(&jc->gen);      /* other vCPUs' threads do this too */
+ }
+diff -ruN a/backends/tpm/meson.build b/backends/tpm/meson.build
+--- a/backends/tpm/meson.build	2026-02-13 11:45:56.000000000 +0700
++++ b/backends/tpm/meson.build	2026-11-30 18:40:10.596182323 +0700
+@@ -3,4 +3,5 @@
+   system_ss.add(files('tpm_util.c'))
+   system_ss.add(when: 'CONFIG_TPM_PASSTHROUGH', if_true: files('tpm_passthrough.c'))
+   system_ss.add(when: 'CONFIG_TPM_EMULATOR', if_true: files('tpm_emulator.c'))
++  system_ss.add(when: libtpms, if_true: files('tpm_libtpms.c'))
+ endif
+diff -ruN a/backends/tpm/tpm_libtpms.c b/backends/tpm/tpm_libtpms.c
+--- a/backends/tpm/tpm_libtpms.c	1970-01-01 07:00:00.000000000 +0700
++++ b/backends/tpm/tpm_libtpms.c	1970-01-01 07:00:00.000000000 +0700
+@@ -0,0 +1,311 @@
++/*
++ * VMable: in-process TPM 2.0 backend built on libtpms.
++ *
++ *   -tpmdev libtpms,id=tpm0,path=/state/dir  -device tpm-tis-device,tpmdev=tpm0
++ *
++ * swtpm is a separate daemon, which an unrooted Android app cannot run comfortably next to
++ * QEMU; linking libtpms directly gives the guest a real TPM 2.0 (Windows 11, BitLocker,
++ * measured boot) with persistent state stored in 'path'.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "qemu/osdep.h"
++#include "qemu/error-report.h"
++#include "qemu/module.h"
++#include "qemu/sockets.h"
++#include "qapi/error.h"
++#include "qapi/clone-visitor.h"
++#include "qapi/qapi-visit-tpm.h"
++#include "system/tpm_backend.h"
++#include "system/tpm_util.h"
++#include "tpm_int.h"
++
++#include <libtpms/tpm_library.h>
++#include <libtpms/tpm_error.h>
++#include <libtpms/tpm_memory.h>
++
++#define TYPE_TPM_LIBTPMS "tpm-libtpms"
++OBJECT_DECLARE_SIMPLE_TYPE(TPMLibtpms, TPM_LIBTPMS)
++
++struct TPMLibtpms {
++    TPMBackend parent;
++    TPMLibtpmsOptions *options;
++    bool initialized;
++    size_t buffer_size;
++};
++
++/* libtpms is a process-wide singleton; there is only ever one guest TPM. */
++static char *g_state_dir;
++static uint8_t g_locality;
++
++/* ------------------------------------------------------------------ NVRAM callbacks */
++
++static char *nv_path(const char *name)
++{
++    return g_strdup_printf("%s/tpm2-%s.bin", g_state_dir, name);
++}
++
++static TPM_RESULT cb_nvram_init(void)
++{
++    return g_mkdir_with_parents(g_state_dir, 0700) == 0 ? TPM_SUCCESS : TPM_FAIL;
++}
++
++static TPM_RESULT cb_nvram_loaddata(unsigned char **data, uint32_t *length,
++                                    uint32_t tpm_number, const char *name)
++{
++    g_autofree char *p = nv_path(name);
++    g_autofree char *buf = NULL;
++    gsize len = 0;
++
++    if (!g_file_get_contents(p, &buf, &len, NULL)) {
++        return TPM_RETRY; /* first start: libtpms creates fresh state */
++    }
++    if (TPM_Malloc(data, len) != TPM_SUCCESS) {
++        return TPM_FAIL;
++    }
++    memcpy(*data, buf, len);
++    *length = len;
++    return TPM_SUCCESS;
++}
++
++static TPM_RESULT cb_nvram_storedata(const unsigned char *data, uint32_t length,
++                                     uint32_t tpm_number, const char *name)
++{
++    g_autofree char *p = nv_path(name);
++    g_autofree char *tmp = g_strdup_printf("%s.tmp", p);
++    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
++    ssize_t off = 0;
++
++    if (fd < 0) {
++        return TPM_FAIL;
++    }
++    while (off < length) {
++        ssize_t n = write(fd, data + off, length - off);
++        if (n <= 0) {
++            close(fd);
++            return TPM_FAIL;
++        }
++        off += n;
++    }
++    /* crash-safe: data hits the disk before it replaces the old state */
++    if (fsync(fd) != 0 || close(fd) != 0 || rename(tmp, p) != 0) {
++        return TPM_FAIL;
++    }
++    return TPM_SUCCESS;
++}
++
++static TPM_RESULT cb_nvram_deletename(uint32_t tpm_number, const char *name, TPM_BOOL must_exist)
++{
++    g_autofree char *p = nv_path(name);
++
++    if (unlink(p) != 0 && (must_exist || errno != ENOENT)) {
++        return TPM_FAIL;
++    }
++    return TPM_SUCCESS;
++}
++
++static TPM_RESULT cb_io_init(void)
++{
++    return TPM_SUCCESS;
++}
++
++static TPM_RESULT cb_io_getlocality(TPM_MODIFIER_INDICATOR *loc, uint32_t tpm_number)
++{
++    *loc = g_locality;
++    return TPM_SUCCESS;
++}
++
++static TPM_RESULT cb_io_getphysicalpresence(TPM_BOOL *pp, uint32_t tpm_number)
++{
++    *pp = FALSE;
++    return TPM_SUCCESS;
++}
++
++static struct libtpms_callbacks g_callbacks = {
++    .sizeOfStruct = sizeof(struct libtpms_callbacks),
++    .tpm_nvram_init = cb_nvram_init,
++    .tpm_nvram_loaddata = cb_nvram_loaddata,
++    .tpm_nvram_storedata = cb_nvram_storedata,
++    .tpm_nvram_deletename = cb_nvram_deletename,
++    .tpm_io_init = cb_io_init,
++    .tpm_io_getlocality = cb_io_getlocality,
++    .tpm_io_getphysicalpresence = cb_io_getphysicalpresence,
++};
++
++/* ------------------------------------------------------------------ backend ops */
++
++static int libtpms_power_on(TPMLibtpms *s, Error **errp)
++{
++    TPM_RESULT rc;
++
++    if (s->initialized) {
++        TPMLIB_Terminate();
++        s->initialized = false;
++    }
++    if (TPMLIB_ChooseTPMVersion(TPMLIB_TPM_VERSION_2) != TPM_SUCCESS ||
++        TPMLIB_RegisterCallbacks(&g_callbacks) != TPM_SUCCESS) {
++        error_setg(errp, "libtpms: cannot select TPM 2.0");
++        return -1;
++    }
++    rc = TPMLIB_MainInit();
++    if (rc != TPM_SUCCESS) {
++        error_setg(errp, "libtpms: TPMLIB_MainInit failed (0x%x)", rc);
++        return -1;
++    }
++    s->initialized = true;
++    return 0;
++}
++
++static int libtpms_startup_tpm(TPMBackend *tb, size_t buffersize)
++{
++    TPMLibtpms *s = TPM_LIBTPMS(tb);
++    Error *err = NULL;
++    uint32_t min = 0, max = 0;
++
++    if (buffersize) {
++        s->buffer_size = TPMLIB_SetBufferSize(buffersize, &min, &max);
++    }
++    /* Every machine reset is a TPM power cycle (TPM2_Startup comes from firmware). */
++    if (libtpms_power_on(s, &err) < 0) {
++        error_report_err(err);
++        return -1;
++    }
++    return 0;
++}
++
++static void libtpms_handle_request(TPMBackend *tb, TPMBackendCmd *cmd, Error **errp)
++{
++    TPMLibtpms *s = TPM_LIBTPMS(tb);
++    unsigned char *resp = NULL;
++    uint32_t resp_len = 0, resp_cap = 0;
++    TPM_RESULT rc;
++
++    if (!s->initialized) {
++        tpm_util_write_fatal_error_response(cmd->out, cmd->out_len);
++        return;
++    }
++    g_locality = cmd->locty;
++    cmd->selftest_done = tpm_util_is_selftest(cmd->in, cmd->in_len);
++    rc = TPMLIB_Process(&resp, &resp_len, &resp_cap, (unsigned char *)cmd->in, cmd->in_len);
++    if (rc != TPM_SUCCESS || resp_len > cmd->out_len || resp_len < 10) {
++        tpm_util_write_fatal_error_response(cmd->out, cmd->out_len);
++        cmd->selftest_done = false;
++    } else {
++        memcpy(cmd->out, resp, resp_len);
++        if (cmd->selftest_done) {
++            /* selftest succeeded only if the response code is 0 */
++            cmd->selftest_done = ldl_be_p(resp + 6) == 0;
++        }
++    }
++    free(resp);
++}
++
++static void libtpms_cancel_cmd(TPMBackend *tb)
++{
++    TPMLIB_CancelCommand();
++}
++
++static bool libtpms_get_established_flag(TPMBackend *tb)
++{
++    return false;
++}
++
++static int libtpms_reset_established_flag(TPMBackend *tb, uint8_t locty)
++{
++    return 0;
++}
++
++static TPMVersion libtpms_get_version(TPMBackend *tb)
++{
++    return TPM_VERSION_2_0;
++}
++
++static size_t libtpms_get_buffer_size(TPMBackend *tb)
++{
++    TPMLibtpms *s = TPM_LIBTPMS(tb);
++    uint32_t min = 0, max = 0;
++
++    if (!s->buffer_size) {
++        s->buffer_size = TPMLIB_SetBufferSize(0, &min, &max);
++    }
++    return s->buffer_size;
++}
++
++static TpmTypeOptions *libtpms_get_options(TPMBackend *tb)
++{
++    TpmTypeOptions *o = g_new0(TpmTypeOptions, 1);
++
++    o->type = TPM_TYPE_LIBTPMS;
++    o->u.libtpms.data = QAPI_CLONE(TPMLibtpmsOptions, TPM_LIBTPMS(tb)->options);
++    return o;
++}
++
++static TPMBackend *libtpms_create(QemuOpts *opts)
++{
++    TPMLibtpms *s = TPM_LIBTPMS(object_new(TYPE_TPM_LIBTPMS));
++    const char *path = qemu_opt_get(opts, "path");
++
++    if (!path) {
++        error_report("tpm libtpms: 'path' (state directory) is required");
++        object_unref(OBJECT(s));
++        return NULL;
++    }
++    if (g_state_dir) {
++        error_report("tpm libtpms: only one instance is supported");
++        object_unref(OBJECT(s));
++        return NULL;
++    }
++    s->options = g_new0(TPMLibtpmsOptions, 1);
++    s->options->path = g_strdup(path);
++    g_state_dir = g_strdup(path);
++    return TPM_BACKEND(s);
++}
++
++static void libtpms_finalize(Object *obj)
++{
++    TPMLibtpms *s = TPM_LIBTPMS(obj);
++
++    if (s->initialized) {
++        TPMLIB_Terminate(); /* flushes volatile state */
++    }
++    qapi_free_TPMLibtpmsOptions(s->options);
++}
++
++static const QemuOptDesc libtpms_opts[] = {
++    TPM_STANDARD_CMDLINE_OPTS,
++    { .name = "path", .type = QEMU_OPT_STRING, .help = "Directory for persistent TPM state" },
++    { /* end of list */ },
++};
++
++static void libtpms_class_init(ObjectClass *klass, const void *data)
++{
++    TPMBackendClass *tbc = TPM_BACKEND_CLASS(klass);
++
++    tbc->type = TPM_TYPE_LIBTPMS;
++    tbc->opts = libtpms_opts;
++    tbc->desc = "In-process TPM 2.0 (libtpms)";
++    tbc->create = libtpms_create;
++    tbc->startup_tpm = libtpms_startup_tpm;
++    tbc->cancel_cmd = libtpms_cancel_cmd;
++    tbc->get_tpm_established_flag = libtpms_get_established_flag;
++    tbc->reset_tpm_established_flag = libtpms_reset_established_flag;
++    tbc->get_tpm_version = libtpms_get_version;
++    tbc->get_buffer_size = libtpms_get_buffer_size;
++    tbc->get_tpm_options = libtpms_get_options;
++    tbc->handle_request = libtpms_handle_request;
++}
++
++static const TypeInfo libtpms_info = {
++    .name = TYPE_TPM_LIBTPMS,
++    .parent = TYPE_TPM_BACKEND,
++    .instance_size = sizeof(TPMLibtpms),
++    .class_init = libtpms_class_init,
++    .instance_finalize = libtpms_finalize,
++};
++
++static void libtpms_register(void)
++{
++    type_register_static(&libtpms_info);
++}
++
++type_init(libtpms_register)
+diff -ruN a/hw/acpi/generic_event_device.c b/hw/acpi/generic_event_device.c
+--- a/hw/acpi/generic_event_device.c	2026-02-13 11:45:56.000000000 +0700
++++ b/hw/acpi/generic_event_device.c	2026-12-10 18:20:34.402200450 +0700
+@@ -31,6 +31,7 @@
+     ACPI_GED_CPU_HOTPLUG_EVT,
+     ACPI_GED_PCI_HOTPLUG_EVT,
+     ACPI_GED_ERROR_EVT,
++    ACPI_GED_VMABLE_BATTERY_EVT,
+ };
+ 
+ /*
+@@ -116,6 +117,10 @@
+             case ACPI_GED_CPU_HOTPLUG_EVT:
+                 aml_append(if_ctx, aml_call0(AML_GED_EVT_CPU_SCAN_METHOD));
+                 break;
++            case ACPI_GED_VMABLE_BATTERY_EVT:
++                aml_append(if_ctx, aml_notify(aml_name("\\_SB.BAT0"), aml_int(0x80)));
++                aml_append(if_ctx, aml_notify(aml_name("\\_SB.ADP0"), aml_int(0x80)));
++                break;
+             case ACPI_GED_PWR_DOWN_EVT:
+                 aml_append(if_ctx,
+                            aml_notify(aml_name(ACPI_POWER_BUTTON_DEVICE),
+@@ -339,6 +344,8 @@
+         sel = ACPI_GED_CPU_HOTPLUG_EVT;
+     } else if (ev & ACPI_PCI_HOTPLUG_STATUS) {
+         sel = ACPI_GED_PCI_HOTPLUG_EVT;
++    } else if (ev & ACPI_VMABLE_BATTERY_STATUS) {
++        sel = ACPI_GED_VMABLE_BATTERY_EVT;
+     } else {
+         /* Unknown event. Return without generating interrupt. */
+         warn_report("GED: Unsupported event %d. No irq injected", ev);
+diff -ruN a/hw/acpi/meson.build b/hw/acpi/meson.build
+--- a/hw/acpi/meson.build	2026-02-13 11:45:56.000000000 +0700
++++ b/hw/acpi/meson.build	2026-12-10 18:20:32.775636009 +0700
+@@ -37,3 +37,4 @@
+ system_ss.add(when: 'CONFIG_GHES_CPER', if_true: files('ghes_cper.c'))
+ system_ss.add(when: 'CONFIG_GHES_CPER', if_false: files('ghes_cper_stub.c'))
+ system_ss.add(files('acpi-qmp-cmds.c'))
++system_ss.add(files('vmable-battery.c'))
+diff -ruN a/hw/acpi/vmable-battery.c b/hw/acpi/vmable-battery.c
+--- a/hw/acpi/vmable-battery.c	1970-01-01 07:00:00.000000000 +0700
++++ b/hw/acpi/vmable-battery.c	1970-01-01 07:00:00.000000000 +0700
+@@ -0,0 +1,87 @@
++/*
++ * VMable: battery state shared between vmable-bridge (ui/) and the virt machine (hw/arm/).
++ * See include/hw/acpi/vmable-battery.h.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "qemu/osdep.h"
++#include "hw/acpi/vmable-battery.h"
++
++/* OPPO Pad 3 Pro: 9510 mAh at a nominal 3.87 V = ~36.8 Wh */
++VmableBatteryState vmable_battery = {
++    .present = false,
++    .percent = 100,
++    .plugged = true,
++    .voltage_mv = 3870,
++    .design_mwh = 36800,
++};
++
++void (*vmable_battery_notify)(void);
++
++void vmable_battery_set(uint32_t percent, bool charging, bool plugged,
++                       uint32_t rate_mw, uint32_t voltage_mv)
++{
++    VmableBatteryState old = vmable_battery;
++
++    vmable_battery.present = true;
++    vmable_battery.percent = MIN(percent, 100);
++    vmable_battery.charging = charging;
++    vmable_battery.plugged = plugged;
++    vmable_battery.rate_mw = rate_mw;
++    if (voltage_mv) {
++        vmable_battery.voltage_mv = voltage_mv;
++    }
++    if (vmable_battery_notify &&
++        (old.present != vmable_battery.present || old.percent != vmable_battery.percent ||
++         old.charging != vmable_battery.charging || old.plugged != vmable_battery.plugged)) {
++        vmable_battery_notify();
++    }
++}
++
++/* ------------------------------------------------------------------ guest-visible MMIO */
++#include "system/memory.h"
++
++static uint64_t vmable_bat_read(void *opaque, hwaddr addr, unsigned size)
++{
++    VmableBatteryState *b = &vmable_battery;
++    uint32_t full = b->design_mwh;
++
++    switch (addr) {
++    case VMABLE_BAT_PRESENT:
++        return b->present;
++    case VMABLE_BAT_STATE:
++        return (b->charging ? 2 : (b->plugged ? 0 : 1)) | (b->percent <= 5 ? 4 : 0);
++    case VMABLE_BAT_RATE:
++        return b->rate_mw ? b->rate_mw : 0xffffffff; /* unknown */
++    case VMABLE_BAT_REMAIN:
++        return (uint64_t)full * b->percent / 100;
++    case VMABLE_BAT_VOLTAGE:
++        return b->voltage_mv;
++    case VMABLE_BAT_ONLINE:
++        return b->plugged;
++    case VMABLE_BAT_DESIGN:
++    case VMABLE_BAT_FULL:
++        return full;
++    }
++    return 0;
++}
++
++static void vmable_bat_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
++{
++    /* read-only */
++}
++
++static const MemoryRegionOps vmable_bat_ops = {
++    .read = vmable_bat_read,
++    .write = vmable_bat_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid = { .min_access_size = 4, .max_access_size = 4 },
++};
++
++void vmable_battery_mmio_init(MemoryRegion *sysmem)
++{
++    MemoryRegion *mr = g_new0(MemoryRegion, 1);
++
++    memory_region_init_io(mr, NULL, &vmable_bat_ops, NULL, "vmable-battery", VMABLE_BAT_MMIO_SIZE);
++    memory_region_add_subregion(sysmem, VMABLE_BAT_MMIO_BASE, mr);
++}
+diff -ruN a/hw/arm/virt-acpi-build.c b/hw/arm/virt-acpi-build.c
+--- a/hw/arm/virt-acpi-build.c	2026-02-13 11:45:56.000000000 +0700
++++ b/hw/arm/virt-acpi-build.c	2026-12-10 18:20:31.138557559 +0700
+@@ -60,6 +60,7 @@
+ #include "system/tpm.h"
+ #include "migration/vmstate.h"
+ #include "hw/acpi/ghes.h"
++#include "hw/acpi/vmable-battery.h"
+ #include "hw/acpi/viot.h"
+ #include "hw/virtio/virtio-acpi.h"
+ #include "target/arm/cpu.h"
+@@ -1009,6 +1010,97 @@
+ }
+ 
+ /* DSDT */
++/*
++ * VMable: Control Method Battery (BAT0) + AC adapter (ADP0) backed by the
++ * vmable-battery register block, so Windows shows the tablet's real charge level.
++ */
++static void acpi_dsdt_add_vmable_battery(Aml *scope)
++{
++    Aml *dev, *method, *field, *pkg;
++
++    aml_append(scope, aml_operation_region("WBAT", AML_SYSTEM_MEMORY,
++                                           aml_int(VMABLE_BAT_MMIO_BASE), VMABLE_BAT_MMIO_SIZE));
++    field = aml_field("WBAT", AML_DWORD_ACC, AML_NOLOCK, AML_PRESERVE);
++    aml_append(field, aml_named_field("BPRS", 32));
++    aml_append(field, aml_named_field("BSTA", 32));
++    aml_append(field, aml_named_field("BRAT", 32));
++    aml_append(field, aml_named_field("BREM", 32));
++    aml_append(field, aml_named_field("BVOL", 32));
++    aml_append(field, aml_named_field("BACO", 32));
++    aml_append(field, aml_named_field("BDES", 32));
++    aml_append(field, aml_named_field("BFUL", 32));
++    aml_append(scope, field);
++
++    /* AC adapter */
++    dev = aml_device("ADP0");
++    aml_append(dev, aml_name_decl("_HID", aml_string("ACPI0003")));
++    pkg = aml_package(1);
++    aml_append(pkg, aml_name("\\_SB"));
++    aml_append(dev, aml_name_decl("_PCL", pkg));
++    method = aml_method("_PSR", 0, AML_NOTSERIALIZED);
++    aml_append(method, aml_return(aml_name("BACO")));
++    aml_append(dev, method);
++    method = aml_method("_STA", 0, AML_NOTSERIALIZED);
++    aml_append(method, aml_return(aml_int(0x0F)));
++    aml_append(dev, method);
++    aml_append(scope, dev);
++
++    /* Battery */
++    dev = aml_device("BAT0");
++    aml_append(dev, aml_name_decl("_HID", aml_eisaid("PNP0C0A")));
++    aml_append(dev, aml_name_decl("_UID", aml_int(1)));
++    pkg = aml_package(1);
++    aml_append(pkg, aml_name("\\_SB"));
++    aml_append(dev, aml_name_decl("_PCL", pkg));
++
++    method = aml_method("_STA", 0, AML_NOTSERIALIZED);
++    {
++        Aml *ifc = aml_if(aml_equal(aml_name("BPRS"), aml_int(1)));
++        aml_append(ifc, aml_return(aml_int(0x1F)));
++        aml_append(method, ifc);
++        aml_append(method, aml_return(aml_int(0x0F)));
++    }
++    aml_append(dev, method);
++
++    /* _BIF: static information (units: mW / mWh) */
++    pkg = aml_package(13);
++    aml_append(pkg, aml_int(0));          /* power unit: mW/mWh */
++    aml_append(pkg, aml_int(36800));      /* design capacity */
++    aml_append(pkg, aml_int(36800));      /* last full charge capacity */
++    aml_append(pkg, aml_int(1));          /* rechargeable */
++    aml_append(pkg, aml_int(3870));       /* design voltage mV */
++    aml_append(pkg, aml_int(3680));       /* warning capacity (10%) */
++    aml_append(pkg, aml_int(1840));       /* low capacity (5%) */
++    aml_append(pkg, aml_int(368));        /* granularity 1 */
++    aml_append(pkg, aml_int(368));        /* granularity 2 */
++    aml_append(pkg, aml_string("VMable host battery"));
++    aml_append(pkg, aml_string("VMABLE-BAT0"));
++    aml_append(pkg, aml_string("LiPo"));
++    aml_append(pkg, aml_string("VMable"));
++    aml_append(dev, aml_name_decl("PBIF", pkg));
++    method = aml_method("_BIF", 0, AML_NOTSERIALIZED);
++    aml_append(method, aml_store(aml_name("BDES"), aml_index(aml_name("PBIF"), aml_int(1))));
++    aml_append(method, aml_store(aml_name("BFUL"), aml_index(aml_name("PBIF"), aml_int(2))));
++    aml_append(method, aml_return(aml_name("PBIF")));
++    aml_append(dev, method);
++
++    /* _BST: dynamic status */
++    pkg = aml_package(4);
++    aml_append(pkg, aml_int(0));
++    aml_append(pkg, aml_int(0xFFFFFFFF));
++    aml_append(pkg, aml_int(0));
++    aml_append(pkg, aml_int(3870));
++    aml_append(dev, aml_name_decl("PBST", pkg));
++    method = aml_method("_BST", 0, AML_SERIALIZED);
++    aml_append(method, aml_store(aml_name("BSTA"), aml_index(aml_name("PBST"), aml_int(0))));
++    aml_append(method, aml_store(aml_name("BRAT"), aml_index(aml_name("PBST"), aml_int(1))));
++    aml_append(method, aml_store(aml_name("BREM"), aml_index(aml_name("PBST"), aml_int(2))));
++    aml_append(method, aml_store(aml_name("BVOL"), aml_index(aml_name("PBST"), aml_int(3))));
++    aml_append(method, aml_return(aml_name("PBST")));
++    aml_append(dev, method);
++    aml_append(scope, dev);
++}
++
+ static void
+ build_dsdt(GArray *table_data, BIOSLinker *linker, VirtMachineState *vms)
+ {
+@@ -1067,6 +1159,9 @@
+     }
+ 
+     acpi_dsdt_add_power_button(scope);
++    if (vms->acpi_dev) {
++        acpi_dsdt_add_vmable_battery(scope);
++    }
+     aml_append(scope, aml_error_device());
+ #ifdef CONFIG_TPM
+     acpi_dsdt_add_tpm(scope, vms);
+diff -ruN a/hw/arm/virt.c b/hw/arm/virt.c
+--- a/hw/arm/virt.c	2026-02-13 11:45:56.000000000 +0700
++++ b/hw/arm/virt.c	2026-12-10 18:20:31.459744631 +0700
+@@ -86,6 +86,7 @@
+ #include "hw/mem/pc-dimm.h"
+ #include "hw/mem/nvdimm.h"
+ #include "hw/acpi/generic_event_device.h"
++#include "hw/acpi/vmable-battery.h"
+ #include "hw/uefi/var-service-api.h"
+ #include "hw/virtio/virtio-md-pci.h"
+ #include "hw/virtio/virtio-iommu.h"
+@@ -690,13 +691,27 @@
+     }
+ }
+ 
++/* VMable: tell Windows the battery changed (GED -> Notify(BAT0/ADP0, 0x80)). */
++static DeviceState *vmable_battery_ged;
++static void vmable_battery_raise(void)
++{
++    if (vmable_battery_ged) {
++        /*
++         * acpi_send_event() takes an AcpiEventStatusBits value, not a GED selector bit:
++         * passing ACPI_GED_VMABLE_BATTERY_EVT (0x40) here equals ACPI_POWER_DOWN_STATUS and
++         * pressed the guest's power button on every battery change.
++         */
++        acpi_send_event(vmable_battery_ged, ACPI_VMABLE_BATTERY_STATUS);
++    }
++}
++
+ static inline DeviceState *create_acpi_ged(VirtMachineState *vms)
+ {
+     DeviceState *dev;
+     MachineState *ms = MACHINE(vms);
+     SysBusDevice *sbdev;
+     int irq = vms->irqmap[VIRT_ACPI_GED];
+-    uint32_t event = ACPI_GED_PWR_DOWN_EVT | ACPI_GED_ERROR_EVT;
++    uint32_t event = ACPI_GED_PWR_DOWN_EVT | ACPI_GED_ERROR_EVT | ACPI_GED_VMABLE_BATTERY_EVT;
+     bool acpi_pcihp;
+ 
+     if (ms->ram_slots) {
+@@ -2511,6 +2526,9 @@
+ 
+     if (aarch64 && firmware_loaded && virt_is_acpi_enabled(vms)) {
+         vms->acpi_dev = create_acpi_ged(vms);
++        vmable_battery_mmio_init(sysmem);
++        vmable_battery_ged = vms->acpi_dev;
++        vmable_battery_notify = vmable_battery_raise;
+         vms->generic_error_notifier.notify = virt_generic_error_req;
+         notifier_list_add(&acpi_generic_error_notifiers,
+                           &vms->generic_error_notifier);
+diff -ruN a/hw/display/ramfb.c b/hw/display/ramfb.c
+--- a/hw/display/ramfb.c	2026-02-13 11:45:56.000000000 +0700
++++ b/hw/display/ramfb.c	2026-12-10 18:20:31.137574845 +0700
+@@ -18,6 +18,8 @@
+ #include "hw/display/bochs-vbe.h" /* for limits */
+ #include "ui/console.h"
+ #include "system/reset.h"
++#include "system/memory.h"
++#include "system/address-spaces.h"
+ 
+ struct QEMU_PACKED RAMFBCfg {
+     uint64_t addr;
+@@ -34,6 +36,10 @@
+     DisplaySurface *ds;
+     uint32_t width, height;
+     struct RAMFBCfg cfg;
++    /* VMable: dirty tracking of the framebuffer pages in guest RAM */
++    MemoryRegion *fb_mr;
++    hwaddr fb_off, fb_stride, fb_linesize;
++    bool full_update;
+ };
+ 
+ static void ramfb_unmap_display_surface(pixman_image_t *image, void *unused)
+@@ -101,6 +107,32 @@
+     s->height = height;
+     qemu_free_displaysurface(s->ds);
+     s->ds = surface;
++
++    /*
++     * VMable: log writes to the framebuffer so each refresh only pushes the rows the
++     * guest really changed (a static desktop then costs nothing to display).
++     */
++    if (s->fb_mr) {
++        memory_region_set_log(s->fb_mr, false, DIRTY_MEMORY_VGA);
++        memory_region_unref(s->fb_mr);
++        s->fb_mr = NULL;
++    }
++    {
++        hwaddr linesize = width * PIXMAN_FORMAT_BPP(format) / 8;
++        hwaddr st = stride ? stride : linesize;
++        MemoryRegionSection sec = memory_region_find(get_system_memory(), addr,
++                                                     st * (height - 1) + linesize);
++        if (sec.mr && memory_region_is_ram(sec.mr)) {
++            s->fb_mr = sec.mr; /* keeps the reference taken by memory_region_find */
++            s->fb_off = sec.offset_within_region;
++            s->fb_stride = st;
++            s->fb_linesize = linesize;
++            memory_region_set_log(s->fb_mr, true, DIRTY_MEMORY_VGA);
++        } else if (sec.mr) {
++            memory_region_unref(sec.mr);
++        }
++    }
++    s->full_update = true;
+ }
+ 
+ void ramfb_display_update(QemuConsole *con, RAMFBState *s)
+@@ -114,8 +146,38 @@
+         s->ds = NULL;
+     }
+ 
+-    /* simple full screen update */
+-    dpy_gfx_update_full(con);
++    if (!s->fb_mr || s->full_update) {
++        s->full_update = false;
++        if (s->fb_mr) {
++            /* drop stale dirty bits; we push everything this time */
++            DirtyBitmapSnapshot *snap = memory_region_snapshot_and_clear_dirty(
++                s->fb_mr, s->fb_off, s->fb_stride * s->height, DIRTY_MEMORY_VGA);
++            g_free(snap);
++        }
++        dpy_gfx_update_full(con);
++        return;
++    }
++
++    {
++        DirtyBitmapSnapshot *snap = memory_region_snapshot_and_clear_dirty(
++            s->fb_mr, s->fb_off, s->fb_stride * s->height, DIRTY_MEMORY_VGA);
++        int y, start = -1;
++
++        for (y = 0; y < s->height; y++) {
++            bool dirty = memory_region_snapshot_get_dirty(
++                s->fb_mr, snap, s->fb_off + y * s->fb_stride, s->fb_linesize);
++            if (dirty && start < 0) {
++                start = y;
++            } else if (!dirty && start >= 0) {
++                dpy_gfx_update(con, 0, start, s->width, y - start);
++                start = -1;
++            }
++        }
++        if (start >= 0) {
++            dpy_gfx_update(con, 0, start, s->width, s->height - start);
++        }
++        g_free(snap);
++    }
+ }
+ 
+ static int ramfb_post_load(void *opaque, int version_id)
+diff -ruN a/hw/display/virtio-gpu-virgl.c b/hw/display/virtio-gpu-virgl.c
+--- a/hw/display/virtio-gpu-virgl.c	2026-02-13 11:45:56.000000000 +0700
++++ b/hw/display/virtio-gpu-virgl.c	2026-12-11 21:07:14.293077190 +0700
+@@ -14,6 +14,10 @@
+ #include "qemu/osdep.h"
+ #include "qemu/error-report.h"
+ #include "qemu/iov.h"
++#include "qemu/main-loop.h"
++#include "qemu/timer.h"
++
++extern uint64_t vmable_cmd_n, vmable_cmd_ns;
+ #include "trace.h"
+ #include "hw/virtio/virtio.h"
+ #include "hw/virtio/virtio-gpu.h"
+@@ -849,9 +853,30 @@
+         return;
+     }
+     if (res->base.dmabuf_fd < 0) {
+-        qemu_log_mask(LOG_GUEST_ERROR, "%s: resource not backed by dmabuf %d\n",
+-                      __func__, ss.resource_id);
+-        cmd->error = VIRTIO_GPU_RESP_ERR_UNSPEC;
++        /*
++         * VMable: Android has no dmabuf export. A HOST3D blob made from a virgl context
++         * resource still has a host GL texture, so show it like a plain SET_SCANOUT does.
++         * This is what lets the guest keep blob=on (needed by Venus/Vulkan) and still have
++         * a working desktop.
++         */
++        struct virgl_renderer_resource_info info;
++
++        memset(&info, 0, sizeof(info));
++        if (virgl_renderer_resource_get_info(ss.resource_id, &info) || !info.tex_id) {
++            qemu_log_mask(LOG_GUEST_ERROR, "%s: resource %d has no dmabuf and no texture\n",
++                          __func__, ss.resource_id);
++            cmd->error = VIRTIO_GPU_RESP_ERR_UNSPEC;
++            return;
++        }
++        g->parent_obj.enable = 1;
++        qemu_console_resize(g->parent_obj.scanout[ss.scanout_id].con,
++                            ss.r.width, ss.r.height);
++        virgl_renderer_force_ctx_0();
++        dpy_gl_scanout_texture(g->parent_obj.scanout[ss.scanout_id].con, info.tex_id,
++                               info.flags & VIRTIO_GPU_RESOURCE_FLAG_Y_0_TOP,
++                               info.width, info.height,
++                               ss.r.x, ss.r.y, ss.r.width, ss.r.height, NULL);
++        g->parent_obj.scanout[ss.scanout_id].resource_id = ss.resource_id;
+         return;
+     }
+ 
+@@ -876,6 +901,7 @@
+                                       struct virtio_gpu_ctrl_command *cmd)
+ {
+     bool cmd_suspended = false;
++    int64_t vt0 = get_clock();
+ 
+     VIRTIO_GPU_FILL_CMD(cmd->cmd_hdr);
+ 
+@@ -958,6 +984,8 @@
+         cmd->error = VIRTIO_GPU_RESP_ERR_UNSPEC;
+         break;
+     }
++    vmable_cmd_n++;
++    vmable_cmd_ns += get_clock() - vt0;
+ 
+     if (cmd_suspended || cmd->finished) {
+         return;
+@@ -1162,6 +1190,10 @@
+     }
+ #endif
+ 
++#ifdef __ANDROID__
++    /* VMable: Android hosts only have OpenGL ES (the display creates GLES 3.x contexts). */
++    flags |= VIRGL_RENDERER_USE_GLES;
++#endif
+     ret = virgl_renderer_init(g, flags, &virtio_gpu_3d_cbs);
+     if (ret != 0) {
+         error_report("virgl could not be initialized: %d", ret);
+diff -ruN a/hw/input/hid.c b/hw/input/hid.c
+--- a/hw/input/hid.c	2026-02-13 11:45:57.000000000 +0700
++++ b/hw/input/hid.c	2026-12-11 12:29:59.147533672 +0700
+@@ -225,6 +225,8 @@
+     }
+ }
+ 
++static void hid_keyboard_process_keycode(HIDState *hs);
++
+ static void hid_keyboard_event(DeviceState *dev, QemuConsole *src,
+                                InputEvent *evt)
+ {
+@@ -237,8 +239,17 @@
+                                              key->down,
+                                              scancodes);
+     if (hs->n + count > QUEUE_LENGTH) {
++        /*
++         * VMable: the guest takes one scancode per poll, and under TCG it polls slowly, so a
++         * burst of typing fills the queue. Upstream dropped the new event, key releases too,
++         * which left keys stuck down and autorepeating in the guest. Fold the oldest events
++         * into the key state instead: the guest may miss a few presses in a burst, but every
++         * release still lands.
++         */
+         trace_hid_kbd_queue_full();
+-        return;
++        while (hs->n + count > QUEUE_LENGTH) {
++            hid_keyboard_process_keycode(hs);
++        }
+     }
+     for (i = 0; i < count; i++) {
+         slot = (hs->head + hs->n) & QUEUE_MASK; hs->n++;
+diff -ruN a/hw/input/virtio-input.c b/hw/input/virtio-input.c
+--- a/hw/input/virtio-input.c	2026-02-13 11:45:57.000000000 +0700
++++ b/hw/input/virtio-input.c	2026-12-11 14:34:22.002833495 +0700
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "qemu/error-report.h"
++#include "qemu/timer.h"
+ #include "qapi/error.h"
+ #include "qemu/iov.h"
+ #include "qemu/module.h"
+@@ -20,15 +22,71 @@
+ 
+ /* ----------------------------------------------------------------- */
+ 
+-void virtio_input_send(VirtIOInput *vinput, virtio_input_event *event)
++/*
++ * VMable: deliver queued events in order, as many as the guest has buffers for, and keep the rest.
++ * Upstream dropped the whole report when the event queue had too few buffers; under TCG the guest
++ * refills it slowly, so fast typing lost key releases and keys stuck down (autorepeat). A report
++ * may now reach the guest in pieces, which evdev handles: it only acts on SYN_REPORT. The rest goes
++ * out when the guest hands back buffers (virtio_input_handle_evt).
++ */
++/* VMable: key edges handed to the guest, for the periodic status line */
++static uint64_t vi_key_down, vi_key_up, vi_full, vi_stat_ms;
++
++static void virtio_input_count(const virtio_input_event *e)
++{
++    if (e->type == cpu_to_le16(EV_KEY)) {
++        if (e->value == cpu_to_le32(1)) {
++            vi_key_down++;
++        } else if (e->value == cpu_to_le32(0)) {
++            vi_key_up++;
++        }
++    }
++}
++
++static void virtio_input_flush(VirtIOInput *vinput)
+ {
+     VirtQueueElement *elem;
+-    int i, len;
++    uint32_t i, sent = 0;
++    int len;
++
++    while (sent < vinput->qready) {
++        elem = virtqueue_pop(vinput->evt, sizeof(VirtQueueElement));
++        if (!elem) {
++            trace_virtio_input_queue_full();
++            vi_full++;
++            break;
++        }
++        virtio_input_count(&vinput->queue[sent].event);
++        len = iov_from_buf(elem->in_sg, elem->in_num, 0,
++                           &vinput->queue[sent].event, sizeof(virtio_input_event));
++        virtqueue_push(vinput->evt, elem, len);
++        g_free(elem);
++        sent++;
++    }
++    if (sent) {
++        virtio_notify(VIRTIO_DEVICE(vinput), vinput->evt);
++        for (i = sent; i < vinput->qindex; i++) {
++            vinput->queue[i - sent] = vinput->queue[i];
++        }
++        vinput->qindex -= sent;
++        vinput->qready -= sent;
++    }
++}
+ 
++static uint64_t vi_inactive;
++
++void virtio_input_send(VirtIOInput *vinput, virtio_input_event *event)
++{
+     if (!vinput->active) {
++        vi_inactive++;
+         return;
+     }
+ 
++    /* A guest that stopped reading altogether: start over rather than grow without end. */
++    if (vinput->qindex >= 8192) {
++        vinput->qindex = vinput->qready = 0;
++    }
++
+     /* queue up events ... */
+     if (vinput->qindex == vinput->qsize) {
+         vinput->qsize++;
+@@ -37,41 +95,23 @@
+     }
+     vinput->queue[vinput->qindex++].event = *event;
+ 
+-    /* ... until we see a report sync ... */
++    /* ... until we see a report sync, then send everything complete so far */
+     if (event->type != cpu_to_le16(EV_SYN) ||
+         event->code != cpu_to_le16(SYN_REPORT)) {
+         return;
+     }
+-
+-    /* ... then check available space ... */
+-    for (i = 0; i < vinput->qindex; i++) {
+-        elem = virtqueue_pop(vinput->evt, sizeof(VirtQueueElement));
+-        if (!elem) {
+-            while (--i >= 0) {
+-                virtqueue_unpop(vinput->evt, vinput->queue[i].elem, 0);
+-            }
+-            vinput->qindex = 0;
+-            trace_virtio_input_queue_full();
+-            return;
+-        }
+-        vinput->queue[i].elem = elem;
+-    }
+-
+-    /* ... and finally pass them to the guest */
+-    for (i = 0; i < vinput->qindex; i++) {
+-        elem = vinput->queue[i].elem;
+-        len = iov_from_buf(elem->in_sg, elem->in_num,
+-                           0, &vinput->queue[i].event, sizeof(virtio_input_event));
+-        virtqueue_push(vinput->evt, elem, len);
+-        g_free(elem);
++    vinput->qready = vinput->qindex;
++    virtio_input_flush(vinput);
++    if (qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - vi_stat_ms >= 2000) {
++        vi_stat_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++        info_report("virtio-input: keys to guest %" PRIu64 "/%" PRIu64 " pending %u full %" PRIu64
++                    " inactive %" PRIu64, vi_key_down, vi_key_up, vinput->qindex, vi_full, vi_inactive);
+     }
+-    virtio_notify(VIRTIO_DEVICE(vinput), vinput->evt);
+-    vinput->qindex = 0;
+ }
+ 
+ static void virtio_input_handle_evt(VirtIODevice *vdev, VirtQueue *vq)
+ {
+-    /* nothing */
++    virtio_input_flush(VIRTIO_INPUT(vdev));   /* the guest returned buffers: send what waits */
+ }
+ 
+ static void virtio_input_handle_sts(VirtIODevice *vdev, VirtQueue *vq)
+@@ -210,6 +250,7 @@
+     VirtIOInputClass *vic = VIRTIO_INPUT_GET_CLASS(vdev);
+     VirtIOInput *vinput = VIRTIO_INPUT(vdev);
+ 
++    vinput->qindex = vinput->qready = 0;   /* VMable: no stale events after a guest reset */
+     if (vinput->active) {
+         vinput->active = false;
+         if (vic->change_active) {
+diff -ruN a/hw/usb/desc.h b/hw/usb/desc.h
+--- a/hw/usb/desc.h	2026-02-13 11:45:57.000000000 +0700
++++ b/hw/usb/desc.h	2026-12-10 18:20:36.979934224 +0700
+@@ -184,6 +184,7 @@
+ 
+ struct USBDescMSOS {
+     const char                *CompatibleID;
++    const char                *SubCompatibleID;   /* VMable: e.g. RNDIS "5162001" */
+     const wchar_t             *Label;
+     bool                      SelectiveSuspendEnabled;
+ };
+diff -ruN a/hw/usb/desc-msos.c b/hw/usb/desc-msos.c
+--- a/hw/usb/desc-msos.c	2026-02-13 11:45:57.000000000 +0700
++++ b/hw/usb/desc-msos.c	2026-11-30 19:19:25.762214600 +0700
+@@ -64,6 +64,10 @@
+         snprintf(func->compatibleId, sizeof(func->compatibleId),
+                  "%s", desc->msos->CompatibleID);
+     }
++    if (desc->msos->SubCompatibleID) {
++        memcpy(func->subCompatibleId, desc->msos->SubCompatibleID,
++               MIN(strlen(desc->msos->SubCompatibleID), sizeof(func->subCompatibleId)));
++    }
+     length += sizeof(*func);
+     count++;
+ 
+diff -ruN a/hw/usb/dev-network.c b/hw/usb/dev-network.c
+--- a/hw/usb/dev-network.c	2026-02-13 11:45:57.000000000 +0700
++++ b/hw/usb/dev-network.c	2026-12-10 18:20:37.296870620 +0700
+@@ -290,6 +290,15 @@
+     },
+ };
+ 
++/*
++ * VMable: advertise the RNDIS function through Microsoft OS descriptors so Windows
++ * (including ARM64) binds its in-box RNDIS driver without an INF (same IDs as Linux g_ether).
++ */
++static const USBDescMSOS desc_net_msos = {
++    .CompatibleID = "RNDIS",
++    .SubCompatibleID = "5162001",
++};
++
+ static const USBDesc desc_net = {
+     .id = {
+         .idVendor          = RNDIS_VENDOR_NUM,
+@@ -301,6 +310,7 @@
+     },
+     .full = &desc_device_net,
+     .str  = usb_net_stringtable,
++    .msos = &desc_net_msos,
+ };
+ 
+ /*
+diff -ruN a/hw/usb/dev-vmable-touch.c b/hw/usb/dev-vmable-touch.c
+--- a/hw/usb/dev-vmable-touch.c	1970-01-01 07:00:00.000000000 +0700
++++ b/hw/usb/dev-vmable-touch.c	1970-01-01 07:00:00.000000000 +0700
+@@ -0,0 +1,393 @@
++/*
++ * VMable: USB HID multi-touch digitizer ("usb-vmable-touch").
++ *
++ * A 10-finger HID touch screen that Windows drives with its in-box HID touch stack,
++ * so Windows sees real touch input (gestures, touch keyboard, edge swipes) rather than
++ * a mouse. Fed by QEMU multi-touch (MTT) input events, e.g. from vmable-bridge.
++ *
++ * Parallel reporting: every report carries all 10 contacts plus the active count.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "qemu/osdep.h"
++#include "ui/console.h"
++#include "ui/input.h"
++#include "hw/usb.h"
++#include "hw/usb/hid.h"
++#include "migration/vmstate.h"
++#include "qemu/module.h"
++#include "desc.h"
++#include "qom/object.h"
++
++#define NFINGERS 10
++#define REPORT_ID_TOUCH 1
++#define REPORT_ID_MAXCOUNT 2
++#define REPORT_ID_CONFIG 3
++#define FINGER_BYTES 6
++#define TOUCH_REPORT_LEN (1 + NFINGERS * FINGER_BYTES + 1)
++#define QUEUE_LEN 64
++
++#define FINGER \
++    0x05, 0x0d,       /* Usage Page (Digitizer) */ \
++    0x09, 0x22,       /* Usage (Finger) */ \
++    0xa1, 0x02,       /* Collection (Logical) */ \
++    0x09, 0x42,       /*   Usage (Tip Switch) */ \
++    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, \
++    0x81, 0x02,       /*   Input (Data,Var,Abs) */ \
++    0x09, 0x32,       /*   Usage (In Range) */ \
++    0x81, 0x02,       /*   Input (Data,Var,Abs) */ \
++    0x75, 0x06, 0x95, 0x01, 0x81, 0x03, /* 6-bit pad */ \
++    0x09, 0x51,       /*   Usage (Contact Identifier) */ \
++    0x26, 0xff, 0x00, 0x75, 0x08, 0x95, 0x01, \
++    0x81, 0x02,       /*   Input (Data,Var,Abs) */ \
++    0x05, 0x01,       /*   Usage Page (Generic Desktop) */ \
++    0x26, 0xff, 0x7f, /*   Logical Maximum (32767) */ \
++    0x75, 0x10, 0x95, 0x01, \
++    0x55, 0x0e,       /*   Unit Exponent (-2) */ \
++    0x65, 0x11,       /*   Unit (cm) */ \
++    0x35, 0x00, \
++    0x46, 0xd2, 0x0a, /*   Physical Maximum (2770 = 27.7 cm) */ \
++    0x09, 0x30,       /*   Usage (X) */ \
++    0x81, 0x02, \
++    0x46, 0xa8, 0x07, /*   Physical Maximum (1960 = 19.6 cm) */ \
++    0x09, 0x31,       /*   Usage (Y) */ \
++    0x81, 0x02, \
++    0x55, 0x00, 0x65, 0x00, 0x45, 0x00, /* reset unit/physical */ \
++    0xc0              /* End Collection */
++
++static const uint8_t touch_report_desc[] = {
++    0x05, 0x0d,       /* Usage Page (Digitizer) */
++    0x09, 0x04,       /* Usage (Touch Screen) */
++    0xa1, 0x01,       /* Collection (Application) */
++    0x85, REPORT_ID_TOUCH,
++    FINGER, FINGER, FINGER, FINGER, FINGER,
++    FINGER, FINGER, FINGER, FINGER, FINGER,
++    0x05, 0x0d,
++    0x09, 0x54,       /*   Usage (Contact Count) */
++    0x15, 0x00, 0x25, NFINGERS, 0x75, 0x08, 0x95, 0x01,
++    0x81, 0x02,       /*   Input (Data,Var,Abs) */
++    0x85, REPORT_ID_MAXCOUNT,
++    0x09, 0x55,       /*   Usage (Contact Count Maximum) */
++    0x25, NFINGERS,
++    0xb1, 0x02,       /*   Feature (Data,Var,Abs) */
++    0xc0,             /* End Collection */
++
++    0x09, 0x0e,       /* Usage (Device Configuration) */
++    0xa1, 0x01,       /* Collection (Application) */
++    0x85, REPORT_ID_CONFIG,
++    0x09, 0x23,       /*   Usage (Device Settings) */
++    0xa1, 0x02,       /*   Collection (Logical) */
++    0x09, 0x52,       /*     Usage (Device Mode) */
++    0x09, 0x53,       /*     Usage (Device Identifier) */
++    0x15, 0x00, 0x25, 0x0a, 0x75, 0x08, 0x95, 0x02,
++    0xb1, 0x02,       /*     Feature (Data,Var,Abs) */
++    0xc0,
++    0xc0,
++};
++
++typedef struct {
++    bool active;
++    int x, y;
++} Finger;
++
++struct USBVmableTouchState {
++    USBDevice dev;
++    USBEndpoint *intr;
++    QemuInputHandlerState *hs;
++    Finger f[NFINGERS];
++    int cur_slot;
++    uint8_t queue[QUEUE_LEN][TOUCH_REPORT_LEN];
++    int q_head, q_count;
++    uint8_t idle;
++    uint8_t mode, devid;
++};
++
++#define TYPE_USB_VMABLE_TOUCH "usb-vmable-touch"
++OBJECT_DECLARE_SIMPLE_TYPE(USBVmableTouchState, USB_VMABLE_TOUCH)
++
++enum { STR_MANUFACTURER = 1, STR_PRODUCT, STR_SERIALNUMBER };
++
++static const USBDescStrings desc_strings = {
++    [STR_MANUFACTURER] = "VMable",
++    [STR_PRODUCT]      = "VMable Touch Screen",
++    [STR_SERIALNUMBER] = "VMABLETOUCH01",
++};
++
++static const USBDescIface desc_iface = {
++    .bInterfaceNumber   = 0,
++    .bNumEndpoints      = 1,
++    .bInterfaceClass    = USB_CLASS_HID,
++    .bInterfaceSubClass = 0x00,
++    .bInterfaceProtocol = 0x00,
++    .ndesc              = 1,
++    .descs = (USBDescOther[]) {
++        {
++            .data = (uint8_t[]) {
++                0x09, USB_DT_HID, 0x11, 0x01, 0x00, 0x01, USB_DT_REPORT,
++                sizeof(touch_report_desc) & 0xff, sizeof(touch_report_desc) >> 8,
++            },
++        },
++    },
++    .eps = (USBDescEndpoint[]) {
++        {
++            .bEndpointAddress = USB_DIR_IN | 0x01,
++            .bmAttributes     = USB_ENDPOINT_XFER_INT,
++            .wMaxPacketSize   = 64,
++            .bInterval        = 0x01, /* 1 ms */
++        },
++    },
++};
++
++static const USBDescDevice desc_device = {
++    .bcdUSB             = 0x0200,
++    .bMaxPacketSize0    = 64,
++    .bNumConfigurations = 1,
++    .confs = (USBDescConfig[]) {
++        {
++            .bNumInterfaces      = 1,
++            .bConfigurationValue = 1,
++            .bmAttributes        = USB_CFG_ATT_ONE,
++            .bMaxPower           = 50,
++            .nif = 1,
++            .ifs = &desc_iface,
++        },
++    },
++};
++
++static const USBDesc desc_touch = {
++    .id = {
++        .idVendor     = 0x1d6b, /* Linux Foundation range used by QEMU virtual HID */
++        .idProduct    = 0x5701,
++        .bcdDevice    = 0x0100,
++        .iManufacturer = STR_MANUFACTURER,
++        .iProduct     = STR_PRODUCT,
++        .iSerialNumber = STR_SERIALNUMBER,
++    },
++    .full = &desc_device,
++    .str  = desc_strings,
++};
++
++static void touch_build_report(USBVmableTouchState *s, uint8_t *r)
++{
++    int i, n = 0;
++
++    memset(r, 0, TOUCH_REPORT_LEN);
++    r[0] = REPORT_ID_TOUCH;
++    for (i = 0; i < NFINGERS; i++) {
++        uint8_t *p = r + 1 + i * FINGER_BYTES;
++        Finger *f = &s->f[i];
++        p[0] = f->active ? 0x03 : 0x00;   /* tip + in-range */
++        p[1] = i;
++        p[2] = f->x & 0xff;
++        p[3] = f->x >> 8;
++        p[4] = f->y & 0xff;
++        p[5] = f->y >> 8;
++        if (f->active) {
++            n++;
++        }
++    }
++    r[1 + NFINGERS * FINGER_BYTES] = n;
++}
++
++static void touch_enqueue(USBVmableTouchState *s)
++{
++    int tail;
++
++    if (s->q_count == QUEUE_LEN) {
++        /* drop the oldest pure-move report; keep the newest state */
++        s->q_head = (s->q_head + 1) % QUEUE_LEN;
++        s->q_count--;
++    }
++    tail = (s->q_head + s->q_count) % QUEUE_LEN;
++    touch_build_report(s, s->queue[tail]);
++    s->q_count++;
++    usb_wakeup(s->intr, 0);
++}
++
++static void touch_input_event(DeviceState *dev, QemuConsole *src, InputEvent *evt)
++{
++    USBVmableTouchState *s = (USBVmableTouchState *)dev;
++    InputMultiTouchEvent *mt;
++
++    if (evt->type != INPUT_EVENT_KIND_MTT) {
++        return;
++    }
++    mt = evt->u.mtt.data;
++    if (mt->slot < 0 || mt->slot >= NFINGERS) {
++        return;
++    }
++    switch (mt->type) {
++    case INPUT_MULTI_TOUCH_TYPE_BEGIN:
++    case INPUT_MULTI_TOUCH_TYPE_UPDATE:
++        s->f[mt->slot].active = true;
++        break;
++    case INPUT_MULTI_TOUCH_TYPE_END:
++    case INPUT_MULTI_TOUCH_TYPE_CANCEL:
++        s->f[mt->slot].active = false;
++        break;
++    case INPUT_MULTI_TOUCH_TYPE_DATA:
++        /* values arrive scaled to INPUT_EVENT_ABS_MIN..MAX (0..0x7fff) */
++        if (mt->axis == INPUT_AXIS_X) {
++            s->f[mt->slot].x = MIN(MAX(mt->value, 0), 0x7fff);
++        } else if (mt->axis == INPUT_AXIS_Y) {
++            s->f[mt->slot].y = MIN(MAX(mt->value, 0), 0x7fff);
++        }
++        break;
++    default:
++        break;
++    }
++}
++
++static void touch_input_sync(DeviceState *dev)
++{
++    touch_enqueue((USBVmableTouchState *)dev);
++}
++
++static const QemuInputHandler touch_handler = {
++    .name  = "VMable Touch Screen",
++    .mask  = INPUT_EVENT_MASK_MTT,
++    .event = touch_input_event,
++    .sync  = touch_input_sync,
++};
++
++static void touch_handle_reset(USBDevice *dev)
++{
++    USBVmableTouchState *s = USB_VMABLE_TOUCH(dev);
++
++    memset(s->f, 0, sizeof(s->f));
++    s->q_head = s->q_count = 0;
++    s->mode = 2; /* multi-input */
++}
++
++static void touch_handle_control(USBDevice *dev, USBPacket *p, int request, int value,
++                                 int index, int length, uint8_t *data)
++{
++    USBVmableTouchState *s = USB_VMABLE_TOUCH(dev);
++    int ret = usb_desc_handle_control(dev, p, request, value, index, length, data);
++
++    if (ret >= 0) {
++        return;
++    }
++    switch (request) {
++    case InterfaceRequest | USB_REQ_GET_DESCRIPTOR:
++        if ((value >> 8) == USB_DT_REPORT) {
++            int n = MIN(length, (int)sizeof(touch_report_desc));
++            memcpy(data, touch_report_desc, n);
++            p->actual_length = n;
++            return;
++        }
++        p->status = USB_RET_STALL;
++        return;
++    case HID_GET_REPORT:
++        switch (value & 0xff) {
++        case REPORT_ID_TOUCH:
++            touch_build_report(s, data);
++            p->actual_length = MIN(length, TOUCH_REPORT_LEN);
++            return;
++        case REPORT_ID_MAXCOUNT:
++            data[0] = REPORT_ID_MAXCOUNT;
++            data[1] = NFINGERS;
++            p->actual_length = MIN(length, 2);
++            return;
++        case REPORT_ID_CONFIG:
++            data[0] = REPORT_ID_CONFIG;
++            data[1] = s->mode;
++            data[2] = s->devid;
++            p->actual_length = MIN(length, 3);
++            return;
++        }
++        p->status = USB_RET_STALL;
++        return;
++    case HID_SET_REPORT:
++        if ((value & 0xff) == REPORT_ID_CONFIG && length >= 3) {
++            s->mode = data[1];
++            s->devid = data[2];
++        }
++        return;
++    case HID_GET_IDLE:
++        data[0] = s->idle;
++        p->actual_length = 1;
++        return;
++    case HID_SET_IDLE:
++        s->idle = value >> 8;
++        return;
++    case HID_SET_PROTOCOL:
++    case HID_GET_PROTOCOL:
++        p->actual_length = 0;
++        return;
++    default:
++        p->status = USB_RET_STALL;
++    }
++}
++
++static void touch_handle_data(USBDevice *dev, USBPacket *p)
++{
++    USBVmableTouchState *s = USB_VMABLE_TOUCH(dev);
++
++    if (p->pid == USB_TOKEN_IN && p->ep->nr == 1) {
++        if (!s->q_count) {
++            p->status = USB_RET_NAK;
++            return;
++        }
++        usb_packet_copy(p, s->queue[s->q_head], MIN(p->iov.size, TOUCH_REPORT_LEN));
++        s->q_head = (s->q_head + 1) % QUEUE_LEN;
++        s->q_count--;
++        return;
++    }
++    p->status = USB_RET_STALL;
++}
++
++static void touch_realize(USBDevice *dev, Error **errp)
++{
++    USBVmableTouchState *s = USB_VMABLE_TOUCH(dev);
++
++    usb_desc_create_serial(dev);
++    usb_desc_init(dev);
++    s->intr = usb_ep_get(dev, USB_TOKEN_IN, 1);
++    s->hs = qemu_input_handler_register(DEVICE(dev), &touch_handler);
++    qemu_input_handler_activate(s->hs);
++    s->mode = 2;
++}
++
++static void touch_unrealize(USBDevice *dev)
++{
++    USBVmableTouchState *s = USB_VMABLE_TOUCH(dev);
++
++    qemu_input_handler_unregister(s->hs);
++}
++
++static const VMStateDescription vmstate_touch = {
++    .name = "usb-vmable-touch",
++    .unmigratable = 1,
++};
++
++static void touch_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    USBDeviceClass *uc = USB_DEVICE_CLASS(klass);
++
++    uc->product_desc   = "VMable Touch Screen";
++    uc->usb_desc       = &desc_touch;
++    uc->realize        = touch_realize;
++    uc->unrealize      = touch_unrealize;
++    uc->handle_reset   = touch_handle_reset;
++    uc->handle_control = touch_handle_control;
++    uc->handle_data    = touch_handle_data;
++    set_bit(DEVICE_CATEGORY_INPUT, dc->categories);
++    dc->desc = "VMable HID multi-touch screen";
++    dc->vmsd = &vmstate_touch;
++}
++
++static const TypeInfo touch_info = {
++    .name          = TYPE_USB_VMABLE_TOUCH,
++    .parent        = TYPE_USB_DEVICE,
++    .instance_size = sizeof(USBVmableTouchState),
++    .class_init    = touch_class_init,
++};
++
++static void touch_register_types(void)
++{
++    type_register_static(&touch_info);
++}
++
++type_init(touch_register_types)
+diff -ruN a/hw/usb/host-libusb.c b/hw/usb/host-libusb.c
+--- a/hw/usb/host-libusb.c	2026-02-13 11:45:57.000000000 +0700
++++ b/hw/usb/host-libusb.c	2026-12-10 18:20:35.371911617 +0700
+@@ -289,6 +289,10 @@
+     if (ctx) {
+         return 0;
+     }
++#ifdef __ANDROID__
++    /* VMable: devices are handed over as fds from Android's UsbManager */
++    libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
++#endif
+     rc = libusb_init(&ctx);
+     if (rc != 0) {
+         return -1;
+diff -ruN a/hw/usb/meson.build b/hw/usb/meson.build
+--- a/hw/usb/meson.build	2026-02-13 11:45:57.000000000 +0700
++++ b/hw/usb/meson.build	2026-12-10 18:20:35.372111702 +0700
+@@ -36,6 +36,7 @@
+ system_ss.add(when: 'CONFIG_USB_HUB', if_true: files('dev-hub.c'))
+ system_ss.add(when: 'CONFIG_USB_HID', if_true: files('dev-hid.c'))
+ system_ss.add(when: 'CONFIG_USB_TABLET_WACOM', if_true: files('dev-wacom.c'))
++system_ss.add(when: 'CONFIG_USB', if_true: files('dev-vmable-touch.c'))
+ system_ss.add(when: 'CONFIG_USB_STORAGE_CORE', if_true: files('dev-storage.c'))
+ system_ss.add(when: 'CONFIG_USB_STORAGE_BOT', if_true: files('dev-storage-bot.c'))
+ system_ss.add(when: 'CONFIG_USB_STORAGE_CLASSIC', if_true: files('dev-storage-classic.c'))
+diff -ruN a/include/hw/acpi/acpi_dev_interface.h b/include/hw/acpi/acpi_dev_interface.h
+--- a/include/hw/acpi/acpi_dev_interface.h	2026-02-13 11:45:57.000000000 +0700
++++ b/include/hw/acpi/acpi_dev_interface.h	2026-12-10 18:20:40.999091475 +0700
+@@ -14,6 +14,8 @@
+     ACPI_VMGENID_CHANGE_STATUS = 32,
+     ACPI_POWER_DOWN_STATUS = 64,
+     ACPI_GENERIC_ERROR = 128,
++    /* VMable: battery/AC state changed (GED only; never a power-button press) */
++    ACPI_VMABLE_BATTERY_STATUS = 256,
+ } AcpiEventStatusBits;
+ 
+ #define TYPE_ACPI_DEVICE_IF "acpi-device-interface"
+diff -ruN a/include/hw/acpi/generic_event_device.h b/include/hw/acpi/generic_event_device.h
+--- a/include/hw/acpi/generic_event_device.h	2026-02-13 11:45:57.000000000 +0700
++++ b/include/hw/acpi/generic_event_device.h	2026-12-10 18:20:40.516404150 +0700
+@@ -104,6 +104,7 @@
+ #define ACPI_GED_CPU_HOTPLUG_EVT    0x8
+ #define ACPI_GED_PCI_HOTPLUG_EVT    0x10
+ #define ACPI_GED_ERROR_EVT          0x20
++#define ACPI_GED_VMABLE_BATTERY_EVT  0x40   /* VMable: battery/AC changed */
+ 
+ typedef struct GEDState {
+     MemoryRegion evt;
+diff -ruN a/include/hw/acpi/vmable-battery.h b/include/hw/acpi/vmable-battery.h
+--- a/include/hw/acpi/vmable-battery.h	1970-01-01 07:00:00.000000000 +0700
++++ b/include/hw/acpi/vmable-battery.h	1970-01-01 07:00:00.000000000 +0700
+@@ -0,0 +1,50 @@
++/*
++ * VMable: ACPI battery + AC adapter that mirror the Android tablet's battery.
++ *
++ * The app sends the battery state over vmable-bridge; the virt machine exposes it through a
++ * small MMIO register block that the DSDT's BAT0 (PNP0C0A, Control Method Battery) and ADP0
++ * (ACPI0003) read, and raises a GED event so Windows refreshes its battery icon at once.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef HW_ACPI_VMABLE_BATTERY_H
++#define HW_ACPI_VMABLE_BATTERY_H
++
++#include "exec/hwaddr.h"
++
++#define VMABLE_BAT_MMIO_BASE   0x090d0000ULL   /* free slot after VIRT_ACPI_PCIHP */
++#define VMABLE_BAT_MMIO_SIZE   0x100
++
++/* register offsets (32-bit, little endian, read-only for the guest) */
++#define VMABLE_BAT_PRESENT     0x00  /* 1 = battery present */
++#define VMABLE_BAT_STATE       0x04  /* ACPI _BST state: bit0 discharging, bit1 charging, bit2 critical */
++#define VMABLE_BAT_RATE        0x08  /* present rate, mW */
++#define VMABLE_BAT_REMAIN      0x0c  /* remaining capacity, mWh */
++#define VMABLE_BAT_VOLTAGE     0x10  /* present voltage, mV */
++#define VMABLE_BAT_ONLINE      0x14  /* AC adapter: 1 = on external power */
++#define VMABLE_BAT_DESIGN      0x18  /* design capacity, mWh */
++#define VMABLE_BAT_FULL        0x1c  /* last full charge capacity, mWh */
++
++typedef struct VmableBatteryState {
++    bool present;
++    uint32_t percent;     /* 0..100 */
++    bool charging;
++    bool plugged;
++    uint32_t rate_mw;
++    uint32_t voltage_mv;
++    uint32_t design_mwh;
++} VmableBatteryState;
++
++extern VmableBatteryState vmable_battery;
++
++/* Set by the machine: raises the GED battery event (may be NULL before machine init). */
++extern void (*vmable_battery_notify)(void);
++
++/* Maps the register block (virt machine init). */
++void vmable_battery_mmio_init(MemoryRegion *sysmem);
++
++/* Called by vmable-bridge when the app reports a new battery state. */
++void vmable_battery_set(uint32_t percent, bool charging, bool plugged,
++                       uint32_t rate_mw, uint32_t voltage_mv);
++
++#endif
+diff -ruN a/include/hw/input/hid.h b/include/hw/input/hid.h
+--- a/include/hw/input/hid.h	2026-02-13 11:45:57.000000000 +0700
++++ b/include/hw/input/hid.h	2026-12-11 12:12:07.645703730 +0700
+@@ -12,7 +12,12 @@
+     int32_t dz, buttons_state;
+ } HIDPointerEvent;
+ 
+-#define QUEUE_LENGTH    16 /* should be enough for a triple-click */
++/*
++ * VMable: was 16. Under TCG the guest polls the USB keyboard slowly; fast typing (or a paste
++ * typed as keys) filled the queue and hid_keyboard_event() dropped the rest, key releases
++ * included, so a key stayed down and autorepeated in the guest. Power of two (QUEUE_MASK).
++ */
++#define QUEUE_LENGTH    256
+ #define QUEUE_MASK      (QUEUE_LENGTH-1u)
+ #define QUEUE_INCR(v)   ((v)++, (v) &= QUEUE_MASK)
+ 
+diff -ruN a/include/hw/virtio/virtio-input.h b/include/hw/virtio/virtio-input.h
+--- a/include/hw/virtio/virtio-input.h	2026-02-13 11:45:57.000000000 +0700
++++ b/include/hw/virtio/virtio-input.h	2026-12-11 13:11:21.804819637 +0700
+@@ -67,6 +67,7 @@
+         VirtQueueElement *elem;
+     }                                 *queue;
+     uint32_t                          qindex, qsize;
++    uint32_t                          qready;   /* VMable: events up to the last SYN_REPORT */
+ 
+     bool                              active;
+ };
+diff -ruN a/include/ui/vmable-proto.h b/include/ui/vmable-proto.h
+--- a/include/ui/vmable-proto.h	1970-01-01 07:00:00.000000000 +0700
++++ b/include/ui/vmable-proto.h	1970-01-01 07:00:00.000000000 +0700
+@@ -0,0 +1,51 @@
++/*
++ * VMable host<->QEMU bridge protocol (shared by QEMU and the Android app's JNI layer).
++ * Transport: AF_UNIX SOCK_SEQPACKET, one message per packet, little-endian.
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#ifndef VMABLE_PROTO_H
++#define VMABLE_PROTO_H
++
++#include <stdint.h>
++
++#define VMABLE_PROTO_VERSION 1
++#define VMABLE_ABS_MAX 32767
++
++/* QEMU -> app */
++enum {
++    VMABLE_EV_HELLO   = 1, /* a=version */
++    VMABLE_EV_SURFACE = 2, /* a=width b=height c=stride d=pixman format e=size; SCM_RIGHTS memfd */
++    VMABLE_EV_UPDATE  = 3, /* a=x b=y c=w d=h e=seq ; dirty rect already copied into shm */
++    VMABLE_EV_MOUSE_MODE = 4, /* a=1 absolute, 0 relative */
++    VMABLE_EV_LEDS    = 5, /* a=led bitmask (QEMU_*_LOCK_LED) */
++    VMABLE_EV_AHB_STATE = 6, /* a=1 frames now go to the offered AHardwareBuffer, 0 = refused */
++};
++
++/* app -> QEMU */
++enum {
++    VMABLE_IN_KEY     = 1, /* a=linux evdev keycode b=down */
++    VMABLE_IN_ABS     = 2, /* a=x b=y (0..VMABLE_ABS_MAX) */
++    VMABLE_IN_BTN     = 3, /* a=InputButton b=down */
++    VMABLE_IN_REL     = 4, /* a=dx b=dy */
++    VMABLE_IN_WHEEL   = 5, /* a=vertical steps (+up) b=horizontal steps (+right) */
++    VMABLE_IN_TOUCH   = 6, /* a=slot b=type (InputMultiTouchType) c=x d=y (0..VMABLE_ABS_MAX) */
++    VMABLE_IN_ACK     = 7, /* a=seq: app finished reading the shm for that UPDATE */
++    VMABLE_IN_REFRESH = 8, /* a=refresh interval ms */
++    VMABLE_IN_TOUCH_FRAME = 9, /* end of a multi-slot touch batch -> one HID report */
++    /*
++     * a=width b=height. The very next packet on the socket is an AHardwareBuffer handle
++     * (AHardwareBuffer_sendHandleToUnixSocket). QEMU then writes frames straight into that
++     * GPU-sampleable buffer instead of the memfd (zero-copy for the app's renderer).
++     * Pixels keep the guest byte order (B,G,R,X); the app swizzles in its shader.
++     */
++    VMABLE_IN_AHB_OFFER = 10,
++    /* a=percent b=flags (bit0 charging, bit1 on external power) c=rate mW d=voltage mV */
++    VMABLE_IN_BATTERY = 11,
++};
++
++typedef struct VmableMsg {
++    uint32_t type;
++    int32_t a, b, c, d, e;
++} VmableMsg;
++
++#endif
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build	2026-02-13 11:45:57.000000000 +0700
++++ b/meson.build	2026-12-11 17:19:20.886889426 +0700
+@@ -529,6 +529,11 @@
+   endif
+   supported_backends += ['sigaltstack']
+ endif
++# VMable: bionic's PAC-signed siglongjmp cannot hop between coroutine stacks on FPAC
++# cores (SIGILL); use our own AArch64 stack switch on Android.
++if cpu == 'aarch64' and cc.get_define('__ANDROID__') != ''
++  supported_backends = ['asm64'] + supported_backends
++endif
+ 
+ if coroutine_backend == 'auto'
+   coroutine_backend = supported_backends[0]
+@@ -717,6 +722,12 @@
+     hardening_flags += '-fzero-call-used-regs=used-gpr'
+ endif
+ 
++# VMable: TCG spends its time in small helpers called from translated code, and both flags add
++# work to every one of them (zeroing locals, clearing registers on return). They defend against
++# a malicious guest; here the guest is the user's own OS on their own device.
++if get_option('vmable_fast')
++  hardening_flags = []
++endif
+ qemu_common_flags += cc.get_supported_arguments(hardening_flags)
+ 
+ add_global_arguments(qemu_common_flags, native: false, language: all_languages)
+@@ -1363,11 +1374,16 @@
+ endif
+ spice_headers = spice.partial_dependency(compile_args: true, includes: true)
+ 
++# VMable: in-process TPM 2.0
++libtpms = dependency('libtpms', required: false, method: 'pkg-config', static: true)
++# VMable: AHardwareBuffer for the zero-copy display path (Android only)
++nativewindow = cc.find_library('nativewindow', required: false)
++
+ rt = not_found
+ if host_os != 'windows'
+   have_shm_open = cc.has_function('shm_open')
+   if not have_shm_open
+-    rt = cc.find_library('rt', required: true)
++    rt = cc.find_library('rt', required: false)
+   endif
+ endif
+ 
+diff -ruN a/meson_options.txt b/meson_options.txt
+--- a/meson_options.txt	2026-02-13 11:45:57.000000000 +0700
++++ b/meson_options.txt	2026-12-11 17:19:20.893203365 +0700
+@@ -34,7 +34,7 @@
+ option('trace_file', type: 'string', value: 'trace',
+        description: 'Trace file prefix for simple backend')
+ option('coroutine_backend', type: 'combo',
+-       choices: ['ucontext', 'sigaltstack', 'windows', 'wasm', 'auto'],
++       choices: ['ucontext', 'sigaltstack', 'windows', 'wasm', 'asm64', 'auto'],
+        value: 'auto', description: 'coroutine backend to use')
+ option('gdb', type: 'string', value: '',
+        description: 'Path to GDB')
+@@ -390,3 +390,5 @@
+        description: 'Rust support')
+ option('strict_rust_lints', type: 'boolean', value: false,
+        description: 'Enable stricter set of Rust warnings')
++option('vmable_fast', type: 'boolean', value: true,
++       description: 'VMable: drop stack/register hardening flags for TCG speed')
+diff -ruN a/migration/cpr.c b/migration/cpr.c
+--- a/migration/cpr.c	2026-02-13 11:45:57.000000000 +0700
++++ b/migration/cpr.c	2026-12-10 23:41:34.388353054 +0700
+@@ -64,6 +64,15 @@
+ {
+     CprFd *elem;
+ 
++    /*
++     * VMable: unnamed memory regions (virtio-gpu Venus blob mappings) give a NULL name.
++     * Freeing one called strcmp(elem->name, NULL) and crashed QEMU as soon as the list held
++     * an fd (the memfd RAM backend), i.e. whenever a guest app freed Vulkan host memory.
++     */
++    if (!name) {
++        return NULL;
++    }
++
+     QLIST_FOREACH(elem, head, next) {
+         if (!strcmp(elem->name, name) && elem->id == id) {
+             return elem;
+diff -ruN a/qapi/qom.json b/qapi/qom.json
+--- a/qapi/qom.json	2026-02-13 11:45:57.000000000 +0700
++++ b/qapi/qom.json	2026-12-10 18:20:40.998882863 +0700
+@@ -511,6 +511,25 @@
+   'data': { '*vnet_hdr_support': 'bool' } }
+ 
+ ##
++# @VmableBridgeProperties:
++#
++# Properties for vmable-bridge objects (VMable display bridge).
++#
++# @path: unix socket path the Android app connects to
++#
++# @refresh-ms: display refresh interval in milliseconds (default 16)
++#
++# @gl: render virtio-gpu 3D scanouts with the host GPU (Android
++#     EGL/GLES) into the app's AHardwareBuffer (default false)
++#
++# Since: 10.2
++##
++{ 'struct': 'VmableBridgeProperties',
++  'data': { 'path': 'str',
++            '*refresh-ms': 'uint32',
++            '*gl': 'bool' } }
++
++##
+ # @InputBarrierProperties:
+ #
+ # Properties for input-barrier objects.
+@@ -1204,6 +1223,7 @@
+     { 'name': 'igvm-cfg',
+       'if': 'CONFIG_IGVM' },
+     'input-barrier',
++    'vmable-bridge',
+     { 'name': 'input-linux',
+       'if': 'CONFIG_LINUX' },
+     'iommufd',
+@@ -1282,6 +1302,7 @@
+       'igvm-cfg':                   { 'type': 'IgvmCfgProperties',
+                                       'if': 'CONFIG_IGVM' },
+       'input-barrier':              'InputBarrierProperties',
++      'vmable-bridge':               'VmableBridgeProperties',
+       'input-linux':                { 'type': 'InputLinuxProperties',
+                                       'if': 'CONFIG_LINUX' },
+       'iommufd':                    'IOMMUFDProperties',
+diff -ruN a/qapi/tpm.json b/qapi/tpm.json
+--- a/qapi/tpm.json	2026-02-13 11:45:57.000000000 +0700
++++ b/qapi/tpm.json	2026-12-10 18:20:40.999226057 +0700
+@@ -48,9 +48,11 @@
+ #
+ # @emulator: Software Emulator TPM type (since 2.11)
+ #
++# @libtpms: In-process libtpms TPM 2.0 (since 10.2)
++#
+ # Since: 1.5
+ ##
+-{ 'enum': 'TpmType', 'data': [ 'passthrough', 'emulator' ],
++{ 'enum': 'TpmType', 'data': [ 'passthrough', 'emulator', 'libtpms' ],
+   'if': 'CONFIG_TPM' }
+ 
+ ##
+@@ -98,6 +100,29 @@
+   'if': 'CONFIG_TPM' }
+ 
+ ##
++# @TPMLibtpmsOptions:
++#
++# Information about the in-process libtpms TPM 2.0 (VMable)
++#
++# @path: directory holding the persistent TPM state
++#
++# Since: 10.2
++##
++{ 'struct': 'TPMLibtpmsOptions', 'data': { 'path' : 'str' },
++  'if': 'CONFIG_TPM' }
++
++##
++# @TPMLibtpmsOptionsWrapper:
++#
++# @data: Information about the libtpms TPM
++#
++# Since: 10.2
++##
++{ 'struct': 'TPMLibtpmsOptionsWrapper',
++  'data': { 'data': 'TPMLibtpmsOptions' },
++  'if': 'CONFIG_TPM' }
++
++##
+ # @TPMPassthroughOptionsWrapper:
+ #
+ # @data: Information about the TPM passthrough type
+@@ -137,7 +162,8 @@
+   'base': { 'type': 'TpmType' },
+   'discriminator': 'type',
+   'data': { 'passthrough' : 'TPMPassthroughOptionsWrapper',
+-            'emulator': 'TPMEmulatorOptionsWrapper' },
++            'emulator': 'TPMEmulatorOptionsWrapper',
++            'libtpms': 'TPMLibtpmsOptionsWrapper' },
+   'if': 'CONFIG_TPM' }
+ 
+ ##
+diff -ruN a/target/arm/cpu.h b/target/arm/cpu.h
+--- a/target/arm/cpu.h	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/cpu.h	2026-12-25 15:57:51.208761888 +0700
+@@ -1154,6 +1154,24 @@
+ 
+     /* Generic timer counter frequency, in Hz */
+     uint64_t gt_cntfrq_hz;
++
++    /*
++     * VMable: broadcast TLB invalidations (TLBI ...IS) issued by this vCPU that the other vCPUs
++     * have not applied yet. They are sent together at the next DSB (see tlb-insns.c).
++     */
++    struct {
++        MMUIdxMap full;              /* whole-TLB flush for these mmu indexes */
++        int full_asid;               /* ... of this address space only, or -1 */
++        int n;
++        struct {
++            uint64_t addr, len;
++            MMUIdxMap idxmap;
++            unsigned bits;
++            int asid;                /* -1: whatever the ASID */
++        } e[32];
++    } vmable_tlb;
++    /* VMable: since the last ASID change this vCPU met a global mapping in the lower half */
++    bool vmable_low_global;
+ };
+ 
+ typedef struct ARMCPUInfo {
+diff -ruN a/target/arm/helper.c b/target/arm/helper.c
+--- a/target/arm/helper.c	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/helper.c	2026-12-25 15:57:51.210486470 +0700
+@@ -2777,6 +2777,10 @@
+         extract64(raw_read(env, ri) ^ value, 48, 16) != 0) {
+         ARMCPU *cpu = env_archcpu(env);
+         tlb_flush(CPU(cpu));
++        qatomic_set(&cpu->vmable_low_global, false);
++        raw_write(env, ri, value);
++        smp_mb();       /* before the first walk with this ASID: see vmable_tlb_may_hold() */
++        return;
+     }
+     raw_write(env, ri, value);
+ }
+diff -ruN a/target/arm/internals.h b/target/arm/internals.h
+--- a/target/arm/internals.h	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/internals.h	2026-12-11 19:20:17.744273664 +0700
+@@ -1915,4 +1915,7 @@
+ /* Used in FEAT_MEC to set the MECIDWidthm1 field in the MECIDR_EL2 register. */
+ #define MECID_WIDTH 16
+ 
++/* VMable: apply this vCPU's batched broadcast TLB invalidations on the others (DSB) */
++void vmable_tlb_sync(CPUARMState *env);
++
+ #endif
+diff -ruN a/target/arm/ptw.c b/target/arm/ptw.c
+--- a/target/arm/ptw.c	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/ptw.c	2026-12-25 15:57:51.212954292 +0700
+@@ -2172,6 +2172,9 @@
+      * except NSTable (which we have already handled).
+      */
+     attrs = new_descriptor & (MAKE_64BIT_MASK(2, 10) | MAKE_64BIT_MASK(50, 14));
++    if (!regime_is_stage2(mmu_idx) && !(attrs & (1 << 11)) && !extract64(address, 55, 1)) {
++        qatomic_set(&cpu->vmable_low_global, true);     /* VMable: see tlb-insns.c */
++    }
+     if (!param.hpd) {
+         attrs |= extract64(tableattrs, 0, 2) << 53;     /* XN, PXN */
+         /*
+diff -ruN a/target/arm/tcg/a64.decode b/target/arm/tcg/a64.decode
+--- a/target/arm/tcg/a64.decode	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/a64.decode	2026-12-11 19:19:52.551926049 +0700
+@@ -271,7 +271,7 @@
+ # Barriers
+ 
+ CLREX           1101 0101 0000 0011 0011 ---- 010 11111
+-DSB_DMB         1101 0101 0000 0011 0011 domain:2 types:2 10- 11111
++DSB_DMB         1101 0101 0000 0011 0011 domain:2 types:2 10 dmb:1 11111
+ # For the DSB nXS variant, types always equals MBReqTypes_All and we ignore the
+ # domain bits.
+ DSB_nXS         1101 0101 0000 0011 0011 -- 10 001 11111
+diff -ruN a/target/arm/tcg/cpu64.c b/target/arm/tcg/cpu64.c
+--- a/target/arm/tcg/cpu64.c	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/cpu64.c	2026-12-25 15:48:42.029756400 +0700
+@@ -354,11 +354,16 @@
+     cpu->ctr = 0x8444C004;
+     cpu->dcz_blocksize = 4;
+     SET_IDREG(isar, ID_AA64DFR0, 0x0000000010305408ull);
+-    SET_IDREG(isar, ID_AA64ISAR0, 0x0000100010211120ull);
++    SET_IDREG(isar, ID_AA64ISAR0, 0x0200100010211120ull); /* VMable: + TLBIRANGE */
+     SET_IDREG(isar, ID_AA64ISAR1, 0x0000000000100001ull);
+     SET_IDREG(isar, ID_AA64MMFR0, 0x0000000000101122ull);
+     SET_IDREG(isar, ID_AA64MMFR1, 0x0000000010212122ull);
+-    SET_IDREG(isar, ID_AA64MMFR2, 0x0000000000001011ull);
++    /*
++     * VMable: + E0PD. Without it Linux turns on page table isolation because of KASLR, changes the
++     * ASID at every entry to and exit from the kernel, and each change empties the whole TLB here:
++     * a system call took 57 us. With E0PD user space still cannot probe the kernel's addresses.
++     */
++    SET_IDREG(isar, ID_AA64MMFR2, 0x1000000000001011ull);
+     SET_IDREG(isar, ID_AA64PFR0, 0x1100000010111112ull); /* GIC filled in later */
+     SET_IDREG(isar, ID_AA64PFR1, 0x0000000000000010ull);
+     SET_IDREG(isar, ID_AFR0, 0x00000000);
+diff -ruN a/target/arm/tcg/helper.h b/target/arm/tcg/helper.h
+--- a/target/arm/tcg/helper.h	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/helper.h	2026-12-25 15:48:42.030052300 +0700
+@@ -54,6 +54,109 @@
+ DEF_HELPER_2(exception_pc_alignment, noreturn, env, vaddr)
+ DEF_HELPER_1(setend, void, env)
+ DEF_HELPER_2(wfi, void, env, i32)
++DEF_HELPER_1(vmable_dsb, void, env)
++#ifdef __aarch64__
++/* VMable: vector instructions done with the host's own (vmable_neon.c) */
++DEF_HELPER_FLAGS_4(vmable_umull_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_umull_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_umull_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_smull_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_smull_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_smull_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_umlal_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_umlal_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_umlal_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_smlal_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_smlal_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_smlal_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_umlsl_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_umlsl_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_umlsl_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_smlsl_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_smlsl_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_smlsl_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uaddl_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uaddl_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uaddl_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_saddl_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_saddl_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_saddl_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_usubl_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_usubl_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_usubl_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_ssubl_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_ssubl_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_ssubl_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uaddw_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uaddw_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uaddw_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_saddw_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_saddw_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_saddw_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_usubw_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_usubw_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_usubw_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_ssubw_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_ssubw_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_ssubw_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_zip1_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_zip1_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_zip1_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_zip1_d, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_zip2_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_zip2_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_zip2_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_zip2_d, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uzp1_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uzp1_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uzp1_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uzp1_d, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uzp2_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uzp2_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uzp2_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_uzp2_d, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_trn1_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_trn1_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_trn1_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_trn1_d, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_trn2_b, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_trn2_h, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_trn2_s, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_4(vmable_trn2_d, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_shrn_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_shrn_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_shrn_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_rshrn_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_rshrn_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_rshrn_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_ushll_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_ushll_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_ushll_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_sshll_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_sshll_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_sshll_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_addv_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_addv_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_addv_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_uaddlv_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_uaddlv_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_uaddlv_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_saddlv_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_saddlv_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_saddlv_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_umaxv_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_umaxv_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_umaxv_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_uminv_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_uminv_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_uminv_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_smaxv_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_smaxv_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_smaxv_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_sminv_b, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_sminv_h, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++DEF_HELPER_FLAGS_3(vmable_sminv_s, TCG_CALL_NO_RWG, void, ptr, ptr, i32)
++#endif
+ DEF_HELPER_1(wfe, void, env)
+ DEF_HELPER_2(wfit, void, env, i64)
+ DEF_HELPER_1(yield, void, env)
+diff -ruN a/target/arm/tcg/meson.build b/target/arm/tcg/meson.build
+--- a/target/arm/tcg/meson.build	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/meson.build	2026-12-25 15:48:42.030182360 +0700
+@@ -34,6 +34,7 @@
+   'mve_helper.c',
+   'op_helper.c',
+   'vec_helper.c',
++  'vmable_neon.c',
+ ))
+ 
+ arm_ss.add(when: 'TARGET_AARCH64', if_true: files(
+diff -ruN a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
+--- a/target/arm/tcg/op_helper.c	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/op_helper.c	2026-12-11 19:20:17.744393018 +0700
+@@ -1122,7 +1122,8 @@
+ 
+     if (!arm_feature(env, ARM_FEATURE_EL3) &&
+         !(arm_hcr_el2_eff(env) & HCR_NV) &&
+-        cpu->psci_conduit != QEMU_PSCI_CONDUIT_SMC) {
++        cpu->psci_conduit != QEMU_PSCI_CONDUIT_SMC &&
++        !arm_is_psci_call(cpu, EXCP_SMC)) {
+         /*
+          * If we have no EL3 then traditionally SMC always UNDEFs and can't be
+          * trapped to EL2. For nested virtualization, SMC can be trapped to
+@@ -1281,3 +1282,8 @@
+         cpu_reset_interrupt(env_cpu(env), CPU_INTERRUPT_VSERR);
+     }
+ }
++
++void HELPER(vmable_dsb)(CPUARMState *env)
++{
++    vmable_tlb_sync(env);
++}
+diff -ruN a/target/arm/tcg/psci.c b/target/arm/tcg/psci.c
+--- a/target/arm/tcg/psci.c	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/psci.c	2026-12-10 18:20:41.897373606 +0700
+@@ -45,6 +45,15 @@
+         break;
+     case EXCP_SMC:
+         if (cpu->psci_conduit != QEMU_PSCI_CONDUIT_SMC) {
++            /*
++             * VMable: with no EL3 present, act as minimal EL3 firmware for SMC
++             * too, so SMCCC probes (Windows' boot loader issues OEM SMCs) get
++             * NOT_SUPPORTED like on real hardware instead of an UNDEF that hangs it.
++             */
++            if (!arm_feature(&cpu->env, ARM_FEATURE_EL3) &&
++                cpu->psci_conduit == QEMU_PSCI_CONDUIT_HVC) {
++                break;
++            }
+             return false;
+         }
+         break;
+diff -ruN a/target/arm/tcg/tlb-insns.c b/target/arm/tcg/tlb-insns.c
+--- a/target/arm/tcg/tlb-insns.c	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/tlb-insns.c	2026-12-25 15:57:51.209342009 +0700
+@@ -14,6 +14,168 @@
+ #include "cpu-features.h"
+ #include "cpregs.h"
+ 
++/*
++ * VMable: batch broadcast TLB invalidations until the next DSB.
++ *
++ * Upstream applies every TLBI ...IS on all vCPUs through async_safe_run_on_cpu(), which stops
++ * every vCPU (start_exclusive) once per instruction. Linux on a CPU without FEAT_TLBIRANGE
++ * (cortex-a76) invalidates one page per TLBI in a loop, so unmapping 2 MB stopped all vCPUs 512
++ * times. Architecturally a broadcast TLBI only has to be complete at the issuing PE's next DSB,
++ * so: flush the issuing vCPU's own TLB immediately, record what the other vCPUs must flush,
++ * and at DSB hand them the whole batch and rendezvous once. The issuing vCPU still runs to the
++ * end of its current TB before the rendezvous, exactly as with the upstream code.
++ */
++extern uint64_t vmable_tlbi_bcast, vmable_tlb_rdv;
++#define VMABLE_ALL_MMUIDX ((MMUIdxMap)((1u << NB_MMU_MODES) - 1))
++
++/*
++ * Can the TLB of @env's vCPU hold translations of address space @asid? QEMU's TLB has no ASIDs:
++ * vmsa_ttbr_write() empties it whenever one of the two ASID fields changes, so all non-global
++ * entries belong to the ASIDs that are there now. A new process on one vCPU thus never has to stop
++ * the others. (The comparison is of 8 bits: enough for TCR_EL1.AS = 0 too, and otherwise only
++ * flushes a little too often.) The caller has issued a full barrier after the page table's change;
++ * vmsa_ttbr_write() has one between the new ASID and the first walk with it.
++ */
++static bool vmable_tlb_may_hold(CPUARMState *env, int asid)
++{
++    return asid < 0 || arm_feature(env, ARM_FEATURE_EL2) ||
++           !((extract64(qatomic_read(&env->cp15.ttbr0_el[1]), 48, 8) ^ asid) & 0xff) ||
++           !((extract64(qatomic_read(&env->cp15.ttbr1_el[1]), 48, 8) ^ asid) & 0xff) ||
++           qatomic_read(&env_archcpu(env)->vmable_low_global);
++}
++
++static void vmable_tlb_full(typeof(((ARMCPU *)0)->vmable_tlb) *p, MMUIdxMap idxmap, int asid)
++{
++    p->full_asid = p->full && p->full_asid != asid ? -1 : asid;
++    p->full |= idxmap;
++}
++
++static void vmable_tlb_pend_range(CPUState *cs, vaddr addr, vaddr len,
++                                  MMUIdxMap idxmap, unsigned bits, int asid)
++{
++    ARMCPU *cpu = ARM_CPU(cs);
++    typeof(cpu->vmable_tlb) *p = &cpu->vmable_tlb;
++
++    if (extract64(addr, 55, 1)) {
++        asid = -1;                              /* the kernel's half: may be global */
++    }
++    qatomic_set(&vmable_tlbi_bcast, qatomic_read(&vmable_tlbi_bcast) + 1);
++    if (vmable_tlb_may_hold(&cpu->env, asid)) {
++        tlb_flush_range_by_mmuidx(cs, addr, len, idxmap, bits);
++    }
++    if ((idxmap & ~p->full) == 0 && (p->full_asid < 0 || p->full_asid == asid)) {
++        return;                                 /* already covered by a full flush */
++    }
++    if (p->n == ARRAY_SIZE(p->e)) {
++        /* too many single pages: the others flush those mmu indexes entirely */
++        for (int i = 0; i < p->n; i++) {
++            vmable_tlb_full(p, p->e[i].idxmap, p->e[i].asid);
++        }
++        vmable_tlb_full(p, idxmap, asid);
++        p->n = 0;
++        return;
++    }
++    p->e[p->n].addr = addr;
++    p->e[p->n].len = len;
++    p->e[p->n].idxmap = idxmap;
++    p->e[p->n].bits = bits;
++    p->e[p->n].asid = asid;
++    p->n++;
++}
++
++static void vmable_tlb_pend_full(CPUState *cs, MMUIdxMap idxmap, int asid)
++{
++    ARMCPU *cpu = ARM_CPU(cs);
++
++    qatomic_set(&vmable_tlbi_bcast, qatomic_read(&vmable_tlbi_bcast) + 1);
++    if (vmable_tlb_may_hold(&cpu->env, asid)) {
++        tlb_flush_by_mmuidx(cs, idxmap);
++    }
++    vmable_tlb_full(&cpu->vmable_tlb, idxmap, asid);
++}
++
++static void vmable_tlb_remote_work(CPUState *cs, run_on_cpu_data data)
++{
++    typeof(ARM_CPU(cs)->vmable_tlb) *b = data.host_ptr;
++
++    if (b->full) {
++        tlb_flush_by_mmuidx(cs, b->full);
++    }
++    for (int i = 0; i < b->n; i++) {
++        if (b->e[i].idxmap & ~b->full) {
++            tlb_flush_range_by_mmuidx(cs, b->e[i].addr, b->e[i].len,
++                                      b->e[i].idxmap & ~b->full, b->e[i].bits);
++        }
++    }
++    g_free(b);
++}
++
++static void vmable_tlb_rendezvous(CPUState *cs, run_on_cpu_data data)
++{
++    /* Runs with every vCPU stopped; each one applies its queued flush before running again. */
++}
++
++void vmable_tlb_sync(CPUARMState *env)
++{
++    CPUState *src = env_cpu(env), *dst;
++    ARMCPU *cpu = env_archcpu(env);
++    typeof(cpu->vmable_tlb) *p = &cpu->vmable_tlb;
++    bool others = false;
++
++    if (!p->full && !p->n) {
++        return;
++    }
++    smp_mb();
++    CPU_FOREACH(dst) {
++        CPUARMState *denv = cpu_env(dst);
++        typeof(cpu->vmable_tlb) b;
++
++        if (dst == src) {
++            continue;
++        }
++        b.full = p->full && vmable_tlb_may_hold(denv, p->full_asid) ? p->full : 0;
++        b.full_asid = -1;
++        b.n = 0;
++        for (int i = 0; i < p->n; i++) {
++            if (vmable_tlb_may_hold(denv, p->e[i].asid)) {
++                b.e[b.n++] = p->e[i];
++            }
++        }
++        if (b.full || b.n) {
++            async_run_on_cpu(dst, vmable_tlb_remote_work,
++                             RUN_ON_CPU_HOST_PTR(g_memdup2(&b, sizeof(b))));
++            others = true;
++        }
++    }
++    if (others) {
++        qatomic_set(&vmable_tlb_rdv, qatomic_read(&vmable_tlb_rdv) + 1);
++        async_safe_run_on_cpu(src, vmable_tlb_rendezvous, RUN_ON_CPU_NULL);
++    }
++    p->full = 0;
++    p->n = 0;
++}
++
++/* The ASID that a TLBI ...E1IS names, or -1 if it is for all of them (VMALLE1, VAAE1, VAALE1). */
++static int vmable_tlbi_asid(const ARMCPRegInfo *ri, uint64_t value)
++{
++    bool by_asid = ri->crn == 8 && ri->opc1 == 0 && (ri->opc2 == 1 || ri->opc2 == 5 ||
++                                                     (ri->opc2 == 2 && ri->crm != 2 && ri->crm != 6));
++    return by_asid ? extract64(value, 48, 16) : -1;
++}
++
++#define tlb_flush_all_cpus_synced(cs) \
++    vmable_tlb_pend_full(cs, VMABLE_ALL_MMUIDX, -1)
++#define tlb_flush_by_mmuidx_all_cpus_synced(cs, idxmap) \
++    vmable_tlb_pend_full(cs, idxmap, -1)
++#define tlb_flush_page_all_cpus_synced(cs, addr) \
++    vmable_tlb_pend_range(cs, (addr) & TARGET_PAGE_MASK, TARGET_PAGE_SIZE, VMABLE_ALL_MMUIDX, 64, -1)
++#define tlb_flush_page_by_mmuidx_all_cpus_synced(cs, addr, idxmap) \
++    vmable_tlb_pend_range(cs, (addr) & TARGET_PAGE_MASK, TARGET_PAGE_SIZE, idxmap, 64, -1)
++#define tlb_flush_page_bits_by_mmuidx_all_cpus_synced(cs, addr, idxmap, bits) \
++    vmable_tlb_pend_range(cs, (addr) & TARGET_PAGE_MASK, TARGET_PAGE_SIZE, idxmap, bits, -1)
++#define tlb_flush_range_by_mmuidx_all_cpus_synced(cs, addr, len, idxmap, bits) \
++    vmable_tlb_pend_range(cs, addr, len, idxmap, bits, -1)
++
+ /* Check for traps from EL1 due to HCR_EL2.TTLB. */
+ static CPAccessResult access_ttlb(CPUARMState *env, const ARMCPRegInfo *ri,
+                                   bool isread)
+@@ -320,7 +482,7 @@
+     CPUState *cs = env_cpu(env);
+     int mask = vae1_tlbmask(env);
+ 
+-    tlb_flush_by_mmuidx_all_cpus_synced(cs, mask);
++    vmable_tlb_pend_full(cs, mask, vmable_tlbi_asid(ri, value));
+ }
+ 
+ static void tlbi_aa64_vmalle1_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -439,7 +601,8 @@
+     uint64_t pageaddr = sextract64(value << 12, 0, 56);
+     int bits = vae1_tlbbits(env, pageaddr);
+ 
+-    tlb_flush_page_bits_by_mmuidx_all_cpus_synced(cs, pageaddr, mask, bits);
++    vmable_tlb_pend_range(cs, pageaddr & TARGET_PAGE_MASK, TARGET_PAGE_SIZE, mask, bits,
++                          vmable_tlbi_asid(ri, value));
+ }
+ 
+ static void tlbi_aa64_vae1_write(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -934,7 +1097,10 @@
+      * shareable specific flushes.
+      */
+ 
+-    do_rvae_write(env, value, vae1_tlbmask(env), true);
++    TLBIRange range = tlbi_aa64_get_range(env, ARM_MMU_IDX_A | ctz32(vae1_tlbmask(env)), value);
++
++    vmable_tlb_pend_range(env_cpu(env), range.base, range.length, vae1_tlbmask(env),
++                          vae1_tlbbits(env, range.base), vmable_tlbi_asid(ri, value));
+ }
+ 
+ static void tlbi_aa64_rvae2_write(CPUARMState *env,
+diff -ruN a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+--- a/target/arm/tcg/translate-a64.c	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/translate-a64.c	2026-12-25 15:48:42.032373822 +0700
+@@ -2253,6 +2253,10 @@
+         break;
+     }
+     tcg_gen_mb(bar);
++    if (!a->dmb) {
++        /* VMable: broadcast TLBIs batched since the last DSB complete here */
++        gen_helper_vmable_dsb(tcg_env);
++    }
+     return true;
+ }
+ 
+@@ -2262,6 +2266,7 @@
+         return false;
+     }
+     tcg_gen_mb(TCG_BAR_SC | TCG_MO_ALL);
++    gen_helper_vmable_dsb(tcg_env);
+     return true;
+ }
+ 
+@@ -5380,6 +5385,12 @@
+ 
+ typedef int simd_permute_idx_fn(int i, int part, int elements);
+ 
++#ifdef __aarch64__
++static int permute_load_uzp(int i, int part, int elements);
++static int permute_load_trn(int i, int part, int elements);
++static int permute_load_zip(int i, int part, int elements);
++#endif
++
+ static bool do_simd_permute(DisasContext *s, arg_qrrr_e *a,
+                             simd_permute_idx_fn *fn, int part)
+ {
+@@ -5394,6 +5405,23 @@
+     if (!fp_access_check(s)) {
+         return true;
+     }
++#ifdef __aarch64__
++    {
++        static gen_helper_gvec_3 * const fns[3][2][4] = {
++            { { gen_helper_vmable_zip1_b, gen_helper_vmable_zip1_h, gen_helper_vmable_zip1_s, gen_helper_vmable_zip1_d },
++              { gen_helper_vmable_zip2_b, gen_helper_vmable_zip2_h, gen_helper_vmable_zip2_s, gen_helper_vmable_zip2_d } },
++            { { gen_helper_vmable_uzp1_b, gen_helper_vmable_uzp1_h, gen_helper_vmable_uzp1_s, gen_helper_vmable_uzp1_d },
++              { gen_helper_vmable_uzp2_b, gen_helper_vmable_uzp2_h, gen_helper_vmable_uzp2_s, gen_helper_vmable_uzp2_d } },
++            { { gen_helper_vmable_trn1_b, gen_helper_vmable_trn1_h, gen_helper_vmable_trn1_s, gen_helper_vmable_trn1_d },
++              { gen_helper_vmable_trn2_b, gen_helper_vmable_trn2_h, gen_helper_vmable_trn2_s, gen_helper_vmable_trn2_d } },
++        };
++        int op = fn == permute_load_zip ? 0 : fn == permute_load_uzp ? 1 : 2;
++        tcg_gen_gvec_3_ool(vec_full_reg_offset(s, a->rd), vec_full_reg_offset(s, a->rn),
++                           vec_full_reg_offset(s, a->rm), datasize, vec_full_reg_size(s), 0,
++                           fns[op][part][esz]);
++        return true;
++    }
++#endif
+ 
+     tcg_res[0] = tcg_temp_new_i64();
+     tcg_res[1] = a->q ? tcg_temp_new_i64() : NULL;
+@@ -6673,6 +6701,52 @@
+  */
+ 
+ /* For low half, iterating up. */
++#ifdef __aarch64__
++/* VMable: helpers that use the host's own vector instructions, see vmable_neon.c */
++static void gen_vmable_3(DisasContext *s, int rd, int rn, int rm, int oprsz, int data,
++                         gen_helper_gvec_3 *fn)
++{
++    tcg_gen_gvec_3_ool(vec_full_reg_offset(s, rd), vec_full_reg_offset(s, rn),
++                       vec_full_reg_offset(s, rm), oprsz, vec_full_reg_size(s), data, fn);
++}
++
++static void gen_vmable_2(DisasContext *s, int rd, int rn, int oprsz, int data,
++                         gen_helper_gvec_2 *fn)
++{
++    tcg_gen_gvec_2_ool(vec_full_reg_offset(s, rd), vec_full_reg_offset(s, rn),
++                       oprsz, vec_full_reg_size(s), data, fn);
++}
++
++static void gen_muladd_i64(TCGv_i64 d, TCGv_i64 n, TCGv_i64 m);
++static void gen_mulsub_i64(TCGv_i64 d, TCGv_i64 n, TCGv_i64 m);
++
++static bool gen_vmable_widening(DisasContext *s, MemOp memop, int top, int rd, int rn, int rm,
++                                int idx, NeonGenTwo64OpFn *fn, bool acc)
++{
++    static gen_helper_gvec_3 * const fns[5][2][3] = {
++        { { gen_helper_vmable_umull_b, gen_helper_vmable_umull_h, gen_helper_vmable_umull_s },
++          { gen_helper_vmable_smull_b, gen_helper_vmable_smull_h, gen_helper_vmable_smull_s } },
++        { { gen_helper_vmable_umlal_b, gen_helper_vmable_umlal_h, gen_helper_vmable_umlal_s },
++          { gen_helper_vmable_smlal_b, gen_helper_vmable_smlal_h, gen_helper_vmable_smlal_s } },
++        { { gen_helper_vmable_umlsl_b, gen_helper_vmable_umlsl_h, gen_helper_vmable_umlsl_s },
++          { gen_helper_vmable_smlsl_b, gen_helper_vmable_smlsl_h, gen_helper_vmable_smlsl_s } },
++        { { gen_helper_vmable_uaddl_b, gen_helper_vmable_uaddl_h, gen_helper_vmable_uaddl_s },
++          { gen_helper_vmable_saddl_b, gen_helper_vmable_saddl_h, gen_helper_vmable_saddl_s } },
++        { { gen_helper_vmable_usubl_b, gen_helper_vmable_usubl_h, gen_helper_vmable_usubl_s },
++          { gen_helper_vmable_ssubl_b, gen_helper_vmable_ssubl_h, gen_helper_vmable_ssubl_s } },
++    };
++    int op = fn == tcg_gen_mul_i64 && !acc ? 0 : fn == gen_muladd_i64 ? 1 : fn == gen_mulsub_i64 ? 2
++           : fn == tcg_gen_add_i64 && !acc ? 3 : fn == tcg_gen_sub_i64 && !acc ? 4 : -1;
++
++    if (op < 0) {
++        return false;
++    }
++    gen_vmable_3(s, rd, rn, rm, 16, (top ? 1 : 0) | (idx + 1) << 1,
++                 fns[op][memop & MO_SIGN ? 1 : 0][memop & MO_SIZE]);
++    return true;
++}
++#endif
++
+ static bool do_3op_widening(DisasContext *s, MemOp memop, int top,
+                             int rd, int rn, int rm, int idx,
+                             NeonGenTwo64OpFn *fn, bool acc)
+@@ -6691,6 +6765,11 @@
+     if (!fp_access_check(s)) {
+         return true;
+     }
++#ifdef __aarch64__
++    if (gen_vmable_widening(s, memop, top, rd, rn, rm, idx, fn, acc)) {
++        return true;
++    }
++#endif
+ 
+     if (idx >= 0) {
+         read_vec_element(s, tcg_op2, rm, idx, memop);
+@@ -6920,6 +6999,14 @@
+     if (!fp_access_check(s)) {
+         return true;
+     }
++#ifdef __aarch64__
++    static gen_helper_gvec_3 * const fns[2][2][3] = {
++        { { gen_helper_vmable_uaddw_b, gen_helper_vmable_uaddw_h, gen_helper_vmable_uaddw_s }, { gen_helper_vmable_saddw_b, gen_helper_vmable_saddw_h, gen_helper_vmable_saddw_s } },
++        { { gen_helper_vmable_usubw_b, gen_helper_vmable_usubw_h, gen_helper_vmable_usubw_s }, { gen_helper_vmable_ssubw_b, gen_helper_vmable_ssubw_h, gen_helper_vmable_ssubw_s } },
++    };
++    gen_vmable_3(s, a->rd, a->rn, a->rm, 16, top, fns[sub][sign ? 1 : 0][esz]);
++    return true;
++#endif
+     tcg_op0 = tcg_temp_new_i64();
+     tcg_op1 = tcg_temp_new_i64();
+ 
+@@ -7668,6 +7755,24 @@
+     if (!fp_access_check(s)) {
+         return true;
+     }
++#ifdef __aarch64__
++    {
++        static gen_helper_gvec_2 * const fns[7][3] = {
++            { gen_helper_vmable_addv_b, gen_helper_vmable_addv_h, gen_helper_vmable_addv_s },
++            { gen_helper_vmable_uaddlv_b, gen_helper_vmable_uaddlv_h, gen_helper_vmable_uaddlv_s },
++            { gen_helper_vmable_saddlv_b, gen_helper_vmable_saddlv_h, gen_helper_vmable_saddlv_s },
++            { gen_helper_vmable_umaxv_b, gen_helper_vmable_umaxv_h, gen_helper_vmable_umaxv_s },
++            { gen_helper_vmable_uminv_b, gen_helper_vmable_uminv_h, gen_helper_vmable_uminv_s },
++            { gen_helper_vmable_smaxv_b, gen_helper_vmable_smaxv_h, gen_helper_vmable_smaxv_s },
++            { gen_helper_vmable_sminv_b, gen_helper_vmable_sminv_h, gen_helper_vmable_sminv_s },
++        };
++        int op = fn == tcg_gen_add_i64 ? (!widen ? 0 : src_sign ? 2 : 1)
++               : fn == tcg_gen_umax_i64 ? 3 : fn == tcg_gen_umin_i64 ? 4
++               : fn == tcg_gen_smax_i64 ? 5 : 6;
++        gen_vmable_2(s, a->rd, a->rn, a->q ? 16 : 8, 0, fns[op][a->esz]);
++        return true;
++    }
++#endif
+ 
+     tcg_res = tcg_temp_new_i64();
+     tcg_elt = tcg_temp_new_i64();
+@@ -7952,6 +8057,16 @@
+     if (!fp_access_check(s)) {
+         return true;
+     }
++#ifdef __aarch64__
++    {
++        static gen_helper_gvec_2 * const fns[2][3] = {
++            { gen_helper_vmable_sshll_b, gen_helper_vmable_sshll_h, gen_helper_vmable_sshll_s },
++            { gen_helper_vmable_ushll_b, gen_helper_vmable_ushll_h, gen_helper_vmable_ushll_s },
++        };
++        gen_vmable_2(s, a->rd, a->rn, 16, a->q | a->imm << 1, fns[is_u][a->esz]);
++        return true;
++    }
++#endif
+ 
+     /*
+      * For the LL variants the store is larger than the load,
+@@ -8241,14 +8356,33 @@
+     tcg_gen_shri_i64,
+     gen_ushr_d,
+ };
++#ifdef __aarch64__
++static bool gen_vmable_narrow(DisasContext *s, arg_qrri_e *a, gen_helper_gvec_2 * const fns[3])
++{
++    if (fp_access_check(s)) {
++        gen_vmable_2(s, a->rd, a->rn, 16, a->q | a->imm << 1, fns[a->esz]);
++    }
++    return true;
++}
++static gen_helper_gvec_2 * const vmable_shrn_fns[3] =
++    { gen_helper_vmable_shrn_b, gen_helper_vmable_shrn_h, gen_helper_vmable_shrn_s };
++static gen_helper_gvec_2 * const vmable_rshrn_fns[3] =
++    { gen_helper_vmable_rshrn_b, gen_helper_vmable_rshrn_h, gen_helper_vmable_rshrn_s };
++TRANS(SHRN_v, gen_vmable_narrow, a, vmable_shrn_fns)
++#else
+ TRANS(SHRN_v, do_vec_shift_imm_narrow, a, shrn_fns, 0)
++#endif
+ 
+ static WideShiftImmFn * const rshrn_fns[] = {
+     gen_urshr_bhs,
+     gen_urshr_bhs,
+     gen_urshr_d,
+ };
++#ifdef __aarch64__
++TRANS(RSHRN_v, gen_vmable_narrow, a, vmable_rshrn_fns)
++#else
+ TRANS(RSHRN_v, do_vec_shift_imm_narrow, a, rshrn_fns, 0)
++#endif
+ 
+ static WideShiftImmFn * const sqshrn_fns[] = {
+     gen_sqshrn_b,
+diff -ruN a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
+--- a/target/arm/tcg/translate.c	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/translate.c	2026-12-11 19:20:00.057296114 +0700
+@@ -5909,6 +5909,10 @@
+         return false;
+     }
+     tcg_gen_mb(TCG_MO_ALL | TCG_BAR_SC);
++    if (a) {
++        /* VMable: broadcast TLBIs batched since the last DSB complete here (trans_DMB passes NULL) */
++        gen_helper_vmable_dsb(tcg_env);
++    }
+     return true;
+ }
+ 
+diff -ruN a/target/arm/tcg/vec_helper.c b/target/arm/tcg/vec_helper.c
+--- a/target/arm/tcg/vec_helper.c	2026-02-13 11:45:57.000000000 +0700
++++ b/target/arm/tcg/vec_helper.c	2026-12-25 15:49:06.685537943 +0700
+@@ -1455,6 +1455,71 @@
+     return float32_div(op1, float32_two, stat);
+ }
+ 
++#ifdef __aarch64__
++#include <arm_neon.h>
++/*
++ * VMable: float vectors on the host's FPU, under the conditions of fpu/softfloat.c's hardfloat:
++ * inexact already raised, round to nearest, no flushing, and a result that is a normal number
++ * (or a zero that is exact). Anything else goes element by element, as upstream does.
++ */
++static inline bool vmable_fpu(const float_status *s)
++{
++    return (get_float_exception_flags(s) & float_flag_inexact) &&
++           get_float_rounding_mode(s) == float_round_nearest_even &&
++           !get_flush_to_zero(s) && !get_flush_inputs_to_zero(s);
++}
++#define VMABLE_FP(T, U, V, MINV, MAXV)                                      \
++static inline bool vmable_ok_##T(V r, U exact0)                             \
++{                                                                           \
++    U ok = vandq_##U##_(vcagtq_##T(r, vdupq_n_##T(MINV)),                   \
++                        vcaleq_##T(r, vdupq_n_##T(MAXV)));                  \
++    ok = vorrq_##U##_(ok, vandq_##U##_(vceqzq_##T(r), exact0));             \
++    return vminvq_u32(vreinterpretq_u32_##U##_(ok)) == UINT32_MAX;          \
++}
++#define vandq_uint32x4_t_ vandq_u32
++#define vandq_uint64x2_t_ vandq_u64
++#define vorrq_uint32x4_t_ vorrq_u32
++#define vorrq_uint64x2_t_ vorrq_u64
++#define vreinterpretq_u32_uint32x4_t_(X) (X)
++#define vreinterpretq_u32_uint64x2_t_ vreinterpretq_u32_u64
++VMABLE_FP(f32, uint32x4_t, float32x4_t, __FLT_MIN__, __FLT_MAX__)
++VMABLE_FP(f64, uint64x2_t, float64x2_t, __DBL_MIN__, __DBL_MAX__)
++#define VMABLE_LOAD(T, P) (oprsz == 16 ? vld1q_##T((void *)(P)) \
++                           : vcombine_##T(vld1_##T((void *)(P)), vdup_n_##T(0)))
++#define VMABLE_FAST(T, UT, EXPR, EXACT0)                                    \
++    if (likely(oprsz <= 16 && vmable_fpu(stat))) {                          \
++        __typeof__(vdupq_n_##T(0)) vn_ = VMABLE_LOAD(T, vn),                \
++            vm_ = VMABLE_LOAD(T, vm), vd_ = VMABLE_LOAD(T, vd), r;          \
++        (void)vd_;                                                          \
++        r = EXPR;                                                           \
++        if (likely(vmable_ok_##T(r, EXACT0))) {                             \
++            if (oprsz == 16) {                                              \
++                vst1q_##T(vd, r);                                           \
++            } else {                                                        \
++                vst1_##T(vd, vget_low_##T(r));                              \
++            }                                                               \
++            clear_tail(vd, oprsz, simd_maxsz(desc));                        \
++            return;                                                         \
++        }                                                                   \
++    }
++#define VMABLE_ANY0(T, U) vorrq_##U(vceqzq_##T(vn_), vceqzq_##T(vm_))
++#else
++#define VMABLE_FAST(T, UT, EXPR, EXACT0)
++#endif
++
++#define DO_3OP_FAST(NAME, FUNC, TYPE, T, U, OP, EXACT0) \
++void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
++                  float_status *stat, uint32_t desc)                       \
++{                                                                          \
++    intptr_t i, oprsz = simd_oprsz(desc);                                  \
++    TYPE *d = vd, *n = vn, *m = vm;                                        \
++    VMABLE_FAST(T, U, OP(vn_, vm_), EXACT0)                                \
++    for (i = 0; i < oprsz / sizeof(TYPE); i++) {                           \
++        d[i] = FUNC(n[i], m[i], stat);                                     \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
+ #define DO_3OP(NAME, FUNC, TYPE) \
+ void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
+                   float_status *stat, uint32_t desc)                       \
+@@ -1469,20 +1534,20 @@
+ 
+ DO_3OP(gvec_fadd_b16, bfloat16_add, float16)
+ DO_3OP(gvec_fadd_h, float16_add, float16)
+-DO_3OP(gvec_fadd_s, float32_add, float32)
+-DO_3OP(gvec_fadd_d, float64_add, float64)
++DO_3OP_FAST(gvec_fadd_s, float32_add, float32, f32, u32, vaddq_f32, vdupq_n_u32(-1))
++DO_3OP_FAST(gvec_fadd_d, float64_add, float64, f64, u64, vaddq_f64, vdupq_n_u64(-1))
+ DO_3OP(gvec_bfadd, bfloat16_add, bfloat16)
+ 
+ DO_3OP(gvec_fsub_b16, bfloat16_sub, float16)
+ DO_3OP(gvec_fsub_h, float16_sub, float16)
+-DO_3OP(gvec_fsub_s, float32_sub, float32)
+-DO_3OP(gvec_fsub_d, float64_sub, float64)
++DO_3OP_FAST(gvec_fsub_s, float32_sub, float32, f32, u32, vsubq_f32, vdupq_n_u32(-1))
++DO_3OP_FAST(gvec_fsub_d, float64_sub, float64, f64, u64, vsubq_f64, vdupq_n_u64(-1))
+ DO_3OP(gvec_bfsub, bfloat16_sub, bfloat16)
+ 
+ DO_3OP(gvec_fmul_b16, bfloat16_mul, float16)
+ DO_3OP(gvec_fmul_h, float16_mul, float16)
+-DO_3OP(gvec_fmul_s, float32_mul, float32)
+-DO_3OP(gvec_fmul_d, float64_mul, float64)
++DO_3OP_FAST(gvec_fmul_s, float32_mul, float32, f32, u32, vmulq_f32, VMABLE_ANY0(f32, u32))
++DO_3OP_FAST(gvec_fmul_d, float64_mul, float64, f64, u64, vmulq_f64, VMABLE_ANY0(f64, u64))
+ 
+ DO_3OP(gvec_ftsmul_h, float16_ftsmul, float16)
+ DO_3OP(gvec_ftsmul_s, float32_ftsmul, float32)
+@@ -1691,6 +1756,19 @@
+     clear_tail(d, oprsz, simd_maxsz(desc));                                \
+ }
+ 
++#define DO_MULADD_FAST(NAME, FUNC, TYPE, T, U, OP)                         \
++void HELPER(NAME)(void *vd, void *vn, void *vm,                            \
++                  float_status *stat, uint32_t desc)                       \
++{                                                                          \
++    intptr_t i, oprsz = simd_oprsz(desc);                                  \
++    TYPE *d = vd, *n = vn, *m = vm;                                        \
++    VMABLE_FAST(T, U, OP(vd_, vn_, vm_), VMABLE_ANY0(T, U))                \
++    for (i = 0; i < oprsz / sizeof(TYPE); i++) {                           \
++        d[i] = FUNC(d[i], n[i], m[i], stat);                               \
++    }                                                                      \
++    clear_tail(d, oprsz, simd_maxsz(desc));                                \
++}
++
+ DO_MULADD(gvec_fmla_nf_h, float16_muladd_nf, float16)
+ DO_MULADD(gvec_fmla_nf_s, float32_muladd_nf, float32)
+ 
+@@ -1698,13 +1776,13 @@
+ DO_MULADD(gvec_fmls_nf_s, float32_mulsub_nf, float32)
+ 
+ DO_MULADD(gvec_vfma_h, float16_muladd_f, float16)
+-DO_MULADD(gvec_vfma_s, float32_muladd_f, float32)
+-DO_MULADD(gvec_vfma_d, float64_muladd_f, float64)
++DO_MULADD_FAST(gvec_vfma_s, float32_muladd_f, float32, f32, u32, vfmaq_f32)
++DO_MULADD_FAST(gvec_vfma_d, float64_muladd_f, float64, f64, u64, vfmaq_f64)
+ DO_MULADD(gvec_bfmla, bfloat16_muladd_f, bfloat16)
+ 
+ DO_MULADD(gvec_vfms_h, float16_mulsub_f, float16)
+-DO_MULADD(gvec_vfms_s, float32_mulsub_f, float32)
+-DO_MULADD(gvec_vfms_d, float64_mulsub_f, float64)
++DO_MULADD_FAST(gvec_vfms_s, float32_mulsub_f, float32, f32, u32, vfmsq_f32)
++DO_MULADD_FAST(gvec_vfms_d, float64_mulsub_f, float64, f64, u64, vfmsq_f64)
+ DO_MULADD(gvec_bfmls, bfloat16_mulsub_f, bfloat16)
+ 
+ DO_MULADD(gvec_ah_vfms_h, float16_ah_mulsub_f, float16)
+@@ -2696,28 +2774,61 @@
+     clear_tail(d, oprsz, simd_maxsz(desc));                     \
+ }
+ 
++#ifdef __aarch64__
++#define DO_PAIR_NEON(NAME, OP, T)                                           \
++void HELPER(NAME)(void *vd, void *vn, void *vm, uint32_t desc)              \
++{                                                                           \
++    if (simd_oprsz(desc) == 8) {                                            \
++        vst1_##T(vd, OP##_##T(vld1_##T(vn), vld1_##T(vm)));                 \
++        clear_tail(vd, 8, simd_maxsz(desc));                                \
++    } else {                                                                \
++        tcg_debug_assert(simd_oprsz(desc) == 16);                           \
++        vst1q_##T(vd, OP##q_##T(vld1q_##T(vn), vld1q_##T(vm)));             \
++        clear_tail(vd, 16, simd_maxsz(desc));                               \
++    }                                                                       \
++}
++DO_PAIR_NEON(gvec_addp_b, vpadd, u8)
++DO_PAIR_NEON(gvec_addp_h, vpadd, u16)
++DO_PAIR_NEON(gvec_addp_s, vpadd, u32)
++DO_PAIR_NEON(gvec_smaxp_b, vpmax, s8)
++DO_PAIR_NEON(gvec_smaxp_h, vpmax, s16)
++DO_PAIR_NEON(gvec_smaxp_s, vpmax, s32)
++DO_PAIR_NEON(gvec_umaxp_b, vpmax, u8)
++DO_PAIR_NEON(gvec_umaxp_h, vpmax, u16)
++DO_PAIR_NEON(gvec_umaxp_s, vpmax, u32)
++DO_PAIR_NEON(gvec_sminp_b, vpmin, s8)
++DO_PAIR_NEON(gvec_sminp_h, vpmin, s16)
++DO_PAIR_NEON(gvec_sminp_s, vpmin, s32)
++DO_PAIR_NEON(gvec_uminp_b, vpmin, u8)
++DO_PAIR_NEON(gvec_uminp_h, vpmin, u16)
++DO_PAIR_NEON(gvec_uminp_s, vpmin, u32)
++#define ADD(A, B) (A + B)
++#define DO_3OP_PAIR_INT(...)
++#else
++#define DO_3OP_PAIR_INT DO_3OP_PAIR
+ #define ADD(A, B) (A + B)
+-DO_3OP_PAIR(gvec_addp_b, ADD, uint8_t, H1)
+-DO_3OP_PAIR(gvec_addp_h, ADD, uint16_t, H2)
+-DO_3OP_PAIR(gvec_addp_s, ADD, uint32_t, H4)
++#endif
++DO_3OP_PAIR_INT(gvec_addp_b, ADD, uint8_t, H1)
++DO_3OP_PAIR_INT(gvec_addp_h, ADD, uint16_t, H2)
++DO_3OP_PAIR_INT(gvec_addp_s, ADD, uint32_t, H4)
+ DO_3OP_PAIR(gvec_addp_d, ADD, uint64_t, )
+ #undef  ADD
+ 
+-DO_3OP_PAIR(gvec_smaxp_b, MAX, int8_t, H1)
+-DO_3OP_PAIR(gvec_smaxp_h, MAX, int16_t, H2)
+-DO_3OP_PAIR(gvec_smaxp_s, MAX, int32_t, H4)
+-
+-DO_3OP_PAIR(gvec_umaxp_b, MAX, uint8_t, H1)
+-DO_3OP_PAIR(gvec_umaxp_h, MAX, uint16_t, H2)
+-DO_3OP_PAIR(gvec_umaxp_s, MAX, uint32_t, H4)
+-
+-DO_3OP_PAIR(gvec_sminp_b, MIN, int8_t, H1)
+-DO_3OP_PAIR(gvec_sminp_h, MIN, int16_t, H2)
+-DO_3OP_PAIR(gvec_sminp_s, MIN, int32_t, H4)
+-
+-DO_3OP_PAIR(gvec_uminp_b, MIN, uint8_t, H1)
+-DO_3OP_PAIR(gvec_uminp_h, MIN, uint16_t, H2)
+-DO_3OP_PAIR(gvec_uminp_s, MIN, uint32_t, H4)
++DO_3OP_PAIR_INT(gvec_smaxp_b, MAX, int8_t, H1)
++DO_3OP_PAIR_INT(gvec_smaxp_h, MAX, int16_t, H2)
++DO_3OP_PAIR_INT(gvec_smaxp_s, MAX, int32_t, H4)
++
++DO_3OP_PAIR_INT(gvec_umaxp_b, MAX, uint8_t, H1)
++DO_3OP_PAIR_INT(gvec_umaxp_h, MAX, uint16_t, H2)
++DO_3OP_PAIR_INT(gvec_umaxp_s, MAX, uint32_t, H4)
++
++DO_3OP_PAIR_INT(gvec_sminp_b, MIN, int8_t, H1)
++DO_3OP_PAIR_INT(gvec_sminp_h, MIN, int16_t, H2)
++DO_3OP_PAIR_INT(gvec_sminp_s, MIN, int32_t, H4)
++
++DO_3OP_PAIR_INT(gvec_uminp_b, MIN, uint8_t, H1)
++DO_3OP_PAIR_INT(gvec_uminp_h, MIN, uint16_t, H2)
++DO_3OP_PAIR_INT(gvec_uminp_s, MIN, uint32_t, H4)
+ 
+ #undef DO_3OP_PAIR
+ 
+diff -ruN a/target/arm/tcg/vmable_neon.c b/target/arm/tcg/vmable_neon.c
+--- a/target/arm/tcg/vmable_neon.c	1970-01-01 07:00:00.000000000 +0700
++++ b/target/arm/tcg/vmable_neon.c	1970-01-01 07:00:00.000000000 +0700
+@@ -0,0 +1,154 @@
++/*
++ * VMable: AdvSIMD instructions done with the host's own.
++ *
++ * Upstream splits widening, narrowing, permuting and across-lanes instructions into operations on
++ * single elements, some 30 host instructions each. The host is an Arm CPU too, so one call to the
++ * same instruction does. translate-a64.c uses these for 64- and 128-bit vectors only (no SVE).
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "qemu/osdep.h"
++
++#ifdef __aarch64__
++#include <arm_neon.h>
++#include "cpu.h"
++#include "exec/helper-proto.h"
++#include "tcg/tcg-gvec-desc.h"
++#include "vec_internal.h"
++
++#define DONE(N) clear_tail(vd, N, simd_maxsz(desc))
++
++/* data: bit 0 = the upper half ("2" instructions), the rest = 1 + index of the element of m, or 0 */
++#define LONG(NAME, T, W, LO, HI, ...)                                       \
++void HELPER(NAME)(void *vd, void *vn, void *vm, uint32_t desc)              \
++{                                                                           \
++    int data = simd_data(desc), idx = data >> 1;                            \
++    __typeof__(vld1q_##T(vn)) n = vld1q_##T(vn), m;                         \
++    m = idx ? vld1q_dup_##T((__typeof__(vget_lane_##T(vget_low_##T(n), 0)) *)vm + idx - 1) \
++            : vld1q_##T(vm);                                                \
++    vst1q_##W(vd, data & 1                                                  \
++              ? HI(__VA_ARGS__ n, m)                                        \
++              : LO(__VA_ARGS__ vget_low_##T(n), vget_low_##T(m)));          \
++    DONE(16);                                                               \
++}
++#define WIDE(NAME, T, W, LO, HI)                                            \
++void HELPER(NAME)(void *vd, void *vn, void *vm, uint32_t desc)              \
++{                                                                           \
++    __typeof__(vld1q_##T(vm)) m = vld1q_##T(vm);                            \
++    vst1q_##W(vd, simd_data(desc) & 1 ? HI(vld1q_##W(vn), m)                \
++                                      : LO(vld1q_##W(vn), vget_low_##T(m))); \
++    DONE(16);                                                               \
++}
++#define ARITH(X, E, T, W)                                                   \
++    LONG(vmable_##X##mull_##E, T, W, vmull_##T, vmull_high_##T, )           \
++    LONG(vmable_##X##mlal_##E, T, W, vmlal_##T, vmlal_high_##T, vld1q_##W(vd),) \
++    LONG(vmable_##X##mlsl_##E, T, W, vmlsl_##T, vmlsl_high_##T, vld1q_##W(vd),) \
++    LONG(vmable_##X##addl_##E, T, W, vaddl_##T, vaddl_high_##T, )           \
++    LONG(vmable_##X##subl_##E, T, W, vsubl_##T, vsubl_high_##T, )           \
++    WIDE(vmable_##X##addw_##E, T, W, vaddw_##T, vaddw_high_##T)             \
++    WIDE(vmable_##X##subw_##E, T, W, vsubw_##T, vsubw_high_##T)
++ARITH(u, b, u8, u16)
++ARITH(u, h, u16, u32)
++ARITH(u, s, u32, u64)
++ARITH(s, b, s8, s16)
++ARITH(s, h, s16, s32)
++ARITH(s, s, s32, s64)
++
++#define PERMUTE(OP, E, T)                                                   \
++void HELPER(vmable_##OP##_##E)(void *vd, void *vn, void *vm, uint32_t desc) \
++{                                                                           \
++    if (simd_oprsz(desc) == 8) {                                            \
++        vst1_##T(vd, v##OP##_##T(vld1_##T(vn), vld1_##T(vm)));              \
++        DONE(8);                                                            \
++    } else {                                                                \
++        vst1q_##T(vd, v##OP##q_##T(vld1q_##T(vn), vld1q_##T(vm)));          \
++        DONE(16);                                                           \
++    }                                                                       \
++}
++#define PERMUTE_D(OP)                                                       \
++void HELPER(vmable_##OP##_d)(void *vd, void *vn, void *vm, uint32_t desc)   \
++{                                                                           \
++    vst1q_u64(vd, v##OP##q_u64(vld1q_u64(vn), vld1q_u64(vm)));              \
++    DONE(16);                                                               \
++}
++#define PERMUTES(OP) PERMUTE(OP, b, u8) PERMUTE(OP, h, u16) PERMUTE(OP, s, u32) PERMUTE_D(OP)
++PERMUTES(zip1)
++PERMUTES(zip2)
++PERMUTES(uzp1)
++PERMUTES(uzp2)
++PERMUTES(trn1)
++PERMUTES(trn2)
++
++/* data: bit 0 = the upper half, the rest = how far */
++#define NARROW(OP, SHIFT, E, T, W, SW)                                      \
++void HELPER(vmable_##OP##_##E)(void *vd, void *vn, uint32_t desc)           \
++{                                                                           \
++    int data = simd_data(desc);                                             \
++    __typeof__(vld1_##T(vn)) r =                                            \
++        vmovn_##W(SHIFT##_##W(vld1q_##W(vn), vdupq_n_##SW(-(data >> 1))));  \
++    if (data & 1) {                                                         \
++        vst1_##T((void *)((char *)vd + 8), r);                              \
++        DONE(16);                                                           \
++    } else {                                                                \
++        vst1_##T(vd, r);                                                    \
++        DONE(8);                                                            \
++    }                                                                       \
++}
++NARROW(shrn, vshlq, b, u8, u16, s16)
++NARROW(shrn, vshlq, h, u16, u32, s32)
++NARROW(shrn, vshlq, s, u32, u64, s64)
++NARROW(rshrn, vrshlq, b, u8, u16, s16)
++NARROW(rshrn, vrshlq, h, u16, u32, s32)
++NARROW(rshrn, vrshlq, s, u32, u64, s64)
++
++#define WIDEN(OP, E, T, W, SW)                                              \
++void HELPER(vmable_##OP##_##E)(void *vd, void *vn, uint32_t desc)           \
++{                                                                           \
++    int data = simd_data(desc);                                             \
++    vst1q_##W(vd, vshlq_##W(vmovl_##T(vld1_##T((void *)((char *)vn + (data & 1) * 8))), \
++                            vdupq_n_##SW(data >> 1)));                      \
++    DONE(16);                                                               \
++}
++WIDEN(ushll, b, u8, u16, s16)
++WIDEN(ushll, h, u16, u32, s32)
++WIDEN(ushll, s, u32, u64, s64)
++WIDEN(sshll, b, s8, s16, s16)
++WIDEN(sshll, h, s16, s32, s32)
++WIDEN(sshll, s, s32, s64, s64)
++
++/* the result is a scalar: the rest of the register becomes zero */
++#define ACROSS(OP, FN, E, T, RT)                                            \
++void HELPER(vmable_##OP##_##E)(void *vd, void *vn, uint32_t desc)           \
++{                                                                           \
++    *(uint64_t *)vd = (RT)(simd_oprsz(desc) == 8 ? FN##_##T(vld1_##T(vn))   \
++                                                 : FN##q_##T(vld1q_##T(vn))); \
++    DONE(8);                                                                \
++}
++#define ACROSS_S(OP, FN, T, RT)                                             \
++void HELPER(vmable_##OP##_s)(void *vd, void *vn, uint32_t desc)             \
++{                                                                           \
++    *(uint64_t *)vd = (RT)FN##q_##T(vld1q_##T(vn));                         \
++    DONE(8);                                                                \
++}
++ACROSS(addv, vaddv, b, u8, uint8_t)
++ACROSS(addv, vaddv, h, u16, uint16_t)
++ACROSS_S(addv, vaddv, u32, uint32_t)
++ACROSS(uaddlv, vaddlv, b, u8, uint16_t)
++ACROSS(uaddlv, vaddlv, h, u16, uint32_t)
++ACROSS_S(uaddlv, vaddlv, u32, uint64_t)
++ACROSS(saddlv, vaddlv, b, s8, uint16_t)
++ACROSS(saddlv, vaddlv, h, s16, uint32_t)
++ACROSS_S(saddlv, vaddlv, s32, uint64_t)
++ACROSS(umaxv, vmaxv, b, u8, uint8_t)
++ACROSS(umaxv, vmaxv, h, u16, uint16_t)
++ACROSS_S(umaxv, vmaxv, u32, uint32_t)
++ACROSS(uminv, vminv, b, u8, uint8_t)
++ACROSS(uminv, vminv, h, u16, uint16_t)
++ACROSS_S(uminv, vminv, u32, uint32_t)
++ACROSS(smaxv, vmaxv, b, s8, uint8_t)
++ACROSS(smaxv, vmaxv, h, s16, uint16_t)
++ACROSS_S(smaxv, vmaxv, s32, uint32_t)
++ACROSS(sminv, vminv, b, s8, uint8_t)
++ACROSS(sminv, vminv, h, s16, uint16_t)
++ACROSS_S(sminv, vminv, s32, uint32_t)
++#endif
+diff -ruN a/ui/input.c b/ui/input.c
+--- a/ui/input.c	2026-02-13 11:45:58.000000000 +0700
++++ b/ui/input.c	2026-12-11 14:58:18.579453639 +0700
+@@ -43,7 +43,15 @@
+ static QEMUTimer *kbd_timer;
+ static uint32_t kbd_default_delay_ms = 10;
+ static uint32_t queue_count;
+-static uint32_t queue_limit = 1024;
++/*
++ * VMable: upstream allowed 1024 items. Every key edge takes three (event, sync, delay), so a burst
++ * of ~340 edges (pasted or adb-typed text, with key edges spaced 20 ms apart by the bridge) filled
++ * it and the tail was dropped; a dropped release left a key autorepeating in the guest. 64 Ki items
++ * is ~21 000 edges, a few MB at worst.
++ */
++static uint32_t queue_limit = 65536;
++/* VMable: key edges seen by the input core, for the bridge's status line */
++uint64_t vmable_key_in, vmable_key_queued, vmable_key_dropped, vmable_key_dispatched, vmable_key_nohandler;
+ 
+ QemuInputHandlerState *qemu_input_handler_register(DeviceState *dev,
+                                             const QemuInputHandler *handler)
+@@ -312,8 +320,14 @@
+     /* send event */
+     s = qemu_input_find_handler(1 << evt->type, src);
+     if (!s) {
++        if (evt->type == INPUT_EVENT_KIND_KEY) {
++            vmable_key_nohandler++;
++        }
+         return;
+     }
++    if (evt->type == INPUT_EVENT_KIND_KEY) {
++        vmable_key_dispatched++;
++    }
+     s->handler->event(s->dev, src, evt);
+     s->events++;
+ }
+@@ -386,14 +400,17 @@
+ {
+     InputEvent *evt;
+     evt = qemu_input_event_new_key(key, down);
++    vmable_key_in++;
+     if (QTAILQ_EMPTY(&kbd_queue)) {
+         qemu_input_event_send(src, evt);
+         qemu_input_event_sync();
+         qapi_free_InputEvent(evt);
+     } else if (queue_count < queue_limit) {
++        vmable_key_queued++;
+         qemu_input_queue_event(&kbd_queue, src, evt);
+         qemu_input_queue_sync(&kbd_queue);
+     } else {
++        vmable_key_dropped++;
+         qapi_free_InputEvent(evt);
+     }
+ }
+diff -ruN a/ui/meson.build b/ui/meson.build
+--- a/ui/meson.build	2026-02-13 11:45:58.000000000 +0700
++++ b/ui/meson.build	2026-12-10 18:20:38.585853804 +0700
+@@ -1,4 +1,8 @@
+ system_ss.add(pixman)
++system_ss.add(nativewindow)
++if opengl.found()
++  system_ss.add(opengl)   # vmable-bridge GL mode (EGL/GLES via epoxy)
++endif
+ system_ss.add(png)
+ system_ss.add(files(
+   'clipboard.c',
+@@ -8,6 +12,7 @@
+   'input-keymap.c',
+   'input-legacy.c',
+   'input-barrier.c',
++  'vmable-bridge.c',
+   'input.c',
+   'kbd-state.c',
+   'keymaps.c',
+diff -ruN a/ui/vmable-bridge.c b/ui/vmable-bridge.c
+--- a/ui/vmable-bridge.c	1970-01-01 07:00:00.000000000 +0700
++++ b/ui/vmable-bridge.c	1970-01-01 07:00:00.000000000 +0700
+@@ -0,0 +1,1117 @@
++/*
++ * VMable display + input bridge.
++ *
++ * -object vmable-bridge,id=wb,path=/data/.../bridge.sock[,refresh-ms=16]
++ *
++ * Listens on an AF_UNIX SOCK_SEQPACKET socket. The connected client (the Android app)
++ * receives the guest framebuffer through a memfd (SCM_RIGHTS) plus dirty-rect
++ * notifications, and sends keyboard / mouse / multi-touch input back.
++ * Flow control: after an UPDATE the bridge keeps accumulating damage and does not touch
++ * the shared buffer again until the client ACKs, so the client never sees torn frames
++ * and a slow client simply gets fewer, larger updates.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "qemu/osdep.h"
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <sys/mman.h>
++#include "qemu/main-loop.h"
++#include "qemu/timer.h"
++
++/* VMable: where the main loop's GPU time goes (shown in the stat line) */
++uint64_t vmable_mc_n, vmable_mc_ns, vmable_flush_ns, vmable_cmd_n, vmable_cmd_ns;
++#include "qemu/sockets.h"
++#include "qemu/cutils.h"
++#include "qemu/error-report.h"
++#include "qapi/error.h"
++#include "qom/object_interfaces.h"
++#include "ui/console.h"
++#include "ui/input.h"
++#include "ui/vmable-proto.h"
++#include "hw/acpi/vmable-battery.h"
++#include "system/system.h"
++#ifdef __ANDROID__
++#include <android/hardware_buffer.h>
++#endif
++#if defined(__ANDROID__) && defined(CONFIG_OPENGL)
++/*
++ * GL mode (gl=on): virtio-gpu-gl/virglrenderer render with the tablet GPU through Android's
++ * EGL/GLES. The bridge owns the EGL display, hands GLES 3.x contexts to virgl, and copies each
++ * scanout texture into the AHardwareBuffer the app shares (GPU to GPU, no CPU pixel copy).
++ */
++#define VMABLE_GL 1
++#include <epoxy/egl.h>
++#include <epoxy/gl.h>
++#endif
++
++#define TYPE_VMABLE_BRIDGE "vmable-bridge"
++OBJECT_DECLARE_SIMPLE_TYPE(VmableBridge, VMABLE_BRIDGE)
++
++#define VMABLE_TOUCH_SLOTS 10
++
++typedef struct VmableTouchSlot {
++    bool active, was_active;
++    int x, y;
++} VmableTouchSlot;
++
++struct VmableBridge {
++    Object parent;
++    char *path;
++    uint32_t refresh_ms;
++
++    DisplayChangeListener dcl;
++    QemuConsole *con;
++    DisplaySurface *surface;
++
++    int listen_fd;
++    int client_fd;
++
++    int shm_fd;
++    uint8_t *shm;
++    size_t shm_size;
++    int shm_stride;
++#ifdef __ANDROID__
++    AHardwareBuffer *ahb;      /* zero-copy target offered by the app */
++    int ahb_stride;            /* bytes */
++#endif
++
++    /* accumulated damage */
++    bool dirty;
++    int dx0, dy0, dx1, dy1;
++    bool waiting_ack;
++    int64_t ack_deadline;          /* realtime ms: a frame whose ACK never came is re-sent */
++    uint64_t send_drops, ack_timeouts;
++    uint32_t seq;
++
++    VmableTouchSlot touch[VMABLE_TOUCH_SLOTS];
++    Notifier mouse_mode_notifier;
++    Notifier machine_done;
++
++    bool gl;                       /* property: render virtio-gpu 3D on the host GPU */
++    int ann_w, ann_h;              /* size last announced to the app */
++    uint64_t keys_down, keys_up;   /* key edges received from the app */
++#ifdef VMABLE_GL
++    DisplayGLCtx dgc;
++    EGLDisplay edpy;
++    EGLConfig ecfg;
++    EGLContext ectx;               /* bridge's own context, shares objects with virgl's */
++    EGLSurface esurf;              /* 1x1 pbuffer: all rendering goes to FBOs */
++    GLuint prog, sampler;
++    GLint u_rect, u_flip;
++    bool gl_scanout, gl_dirty, y0_top, gl_target_warned;
++    int gl_last_why;
++    uint64_t gl_updates, gl_texsets;
++    int64_t gl_stat_ms;
++    uint64_t gl_frames;
++    GLuint scan_tex;
++    uint32_t scan_bw, scan_bh, scan_x, scan_y, scan_w, scan_h;
++    EGLImageKHR ahb_img;
++    GLuint ahb_tex, ahb_fbo;       /* AHardwareBuffer as a render target */
++    GLuint rb_tex, rb_fbo;         /* fallback target read back into the memfd */
++    int rb_w, rb_h;
++#endif
++};
++
++static void bridge_send(VmableBridge *s, uint32_t type, int a, int b, int c, int d, int e,
++                        int pass_fd)
++{
++    VmableMsg m = { .type = type, .a = a, .b = b, .c = c, .d = d, .e = e };
++    struct iovec iov = { .iov_base = &m, .iov_len = sizeof(m) };
++    struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1 };
++    char cbuf[CMSG_SPACE(sizeof(int))];
++
++    if (s->client_fd < 0) {
++        return;
++    }
++    if (pass_fd >= 0) {
++        struct cmsghdr *c;
++        memset(cbuf, 0, sizeof(cbuf));
++        mh.msg_control = cbuf;
++        mh.msg_controllen = sizeof(cbuf);
++        c = CMSG_FIRSTHDR(&mh);
++        c->cmsg_level = SOL_SOCKET;
++        c->cmsg_type = SCM_RIGHTS;
++        c->cmsg_len = CMSG_LEN(sizeof(int));
++        memcpy(CMSG_DATA(c), &pass_fd, sizeof(int));
++    }
++    if (sendmsg(s->client_fd, &mh, MSG_NOSIGNAL) < 0) {
++        if (errno != EAGAIN) {
++            warn_report("vmable-bridge: send failed: %s", strerror(errno));
++        } else if (!(s->send_drops++ & 63)) {
++            warn_report("vmable-bridge: app socket full, message %u dropped (%" PRIu64 " so far)",
++                        type, s->send_drops);
++        }
++    }
++}
++
++static void bridge_free_shm(VmableBridge *s)
++{
++    if (s->shm) {
++        munmap(s->shm, s->shm_size);
++        s->shm = NULL;
++    }
++    if (s->shm_fd >= 0) {
++        close(s->shm_fd);
++        s->shm_fd = -1;
++    }
++    s->shm_size = 0;
++}
++
++static void bridge_mark_all_dirty(VmableBridge *s)
++{
++    if (!s->surface) {
++        return;
++    }
++    s->dirty = true;
++    s->dx0 = 0;
++    s->dy0 = 0;
++    s->dx1 = surface_width(s->surface);
++    s->dy1 = surface_height(s->surface);
++}
++
++static void bridge_announce_dims(VmableBridge *s, int w, int h);
++
++/* (Re)announce the current surface to the client with a fresh memfd. */
++static void bridge_announce_surface(VmableBridge *s)
++{
++#ifdef VMABLE_GL
++    if (s->gl_scanout) {
++        bridge_announce_dims(s, s->scan_w, s->scan_h);
++        return;
++    }
++#endif
++    if (!s->surface) {
++        return;
++    }
++    bridge_announce_dims(s, surface_width(s->surface), surface_height(s->surface));
++}
++
++static void bridge_announce_dims(VmableBridge *s, int w, int h)
++{
++    int stride;
++    size_t size;
++
++    if (s->client_fd < 0 || w <= 0 || h <= 0) {
++        return;
++    }
++    s->ann_w = w;
++    s->ann_h = h;
++    stride = w * 4;
++    size = (size_t)stride * h;
++
++    if (size != s->shm_size) {
++        bridge_free_shm(s);
++        s->shm_fd = memfd_create("vmable-fb", MFD_CLOEXEC);
++        if (s->shm_fd < 0 || ftruncate(s->shm_fd, size) < 0) {
++            error_report("vmable-bridge: memfd: %s", strerror(errno));
++            bridge_free_shm(s);
++            return;
++        }
++        s->shm = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, s->shm_fd, 0);
++        if (s->shm == MAP_FAILED) {
++            s->shm = NULL;
++            bridge_free_shm(s);
++            return;
++        }
++        s->shm_size = size;
++    }
++    s->shm_stride = stride;
++    s->waiting_ack = false;
++    bridge_send(s, VMABLE_EV_SURFACE, w, h, stride, PIXMAN_x8r8g8b8, (int)size, s->shm_fd);
++    bridge_mark_all_dirty(s);
++#ifdef VMABLE_GL
++    s->gl_dirty = s->gl_scanout;
++#endif
++}
++
++static void bridge_gfx_update(DisplayChangeListener *dcl, int x, int y, int w, int h)
++{
++    VmableBridge *s = container_of(dcl, VmableBridge, dcl);
++
++    if (!s->dirty) {
++        s->dirty = true;
++        s->dx0 = x;
++        s->dy0 = y;
++        s->dx1 = x + w;
++        s->dy1 = y + h;
++    } else {
++        s->dx0 = MIN(s->dx0, x);
++        s->dy0 = MIN(s->dy0, y);
++        s->dx1 = MAX(s->dx1, x + w);
++        s->dy1 = MAX(s->dy1, y + h);
++    }
++}
++
++static void bridge_release_ahb(VmableBridge *s);
++
++static void bridge_gfx_switch(DisplayChangeListener *dcl, DisplaySurface *surface)
++{
++    VmableBridge *s = container_of(dcl, VmableBridge, dcl);
++
++    s->surface = surface;
++    bridge_release_ahb(s); /* size may change; the app offers a new buffer */
++    bridge_announce_surface(s);
++}
++
++#ifdef VMABLE_GL
++static void bridge_gl_release_target(VmableBridge *s);
++#endif
++
++static void bridge_release_ahb(VmableBridge *s)
++{
++#ifdef VMABLE_GL
++    bridge_gl_release_target(s);
++#endif
++#ifdef __ANDROID__
++    if (s->ahb) {
++        AHardwareBuffer_release(s->ahb);
++        s->ahb = NULL;
++    }
++#endif
++}
++
++static void bridge_flush(VmableBridge *s)
++{
++    int x0, y0, x1, y1, w, h, row, bpp;
++    pixman_image_t *img;
++    uint8_t *src, *dst = s->shm;
++    int src_stride, dst_stride = s->shm_stride;
++    pixman_format_code_t fmt;
++    bool locked = false;
++
++    if (!s->dirty || s->waiting_ack || !s->surface || s->client_fd < 0) {
++        return;
++    }
++    w = surface_width(s->surface);
++    h = surface_height(s->surface);
++#ifdef __ANDROID__
++    if (s->ahb) {
++        void *p = NULL;
++        if (AHardwareBuffer_lock(s->ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &p) == 0) {
++            dst = p;
++            dst_stride = s->ahb_stride;
++            locked = true;
++        } else {
++            bridge_release_ahb(s); /* fall back to the memfd path */
++            bridge_send(s, VMABLE_EV_AHB_STATE, 0, 0, 0, 0, 0, -1);
++            dst = s->shm;
++        }
++    }
++#endif
++    if (!dst) {
++        return;
++    }
++    x0 = MAX(s->dx0, 0);
++    y0 = MAX(s->dy0, 0);
++    x1 = MIN(s->dx1, w);
++    y1 = MIN(s->dy1, h);
++    s->dirty = false;
++    if (x1 <= x0 || y1 <= y0) {
++        goto out;
++    }
++
++    img = s->surface->image;
++    fmt = surface_format(s->surface);
++    src = (uint8_t *)pixman_image_get_data(img);
++    src_stride = pixman_image_get_stride(img);
++    bpp = PIXMAN_FORMAT_BPP(fmt) / 8;
++
++    if (fmt == PIXMAN_x8r8g8b8 || fmt == PIXMAN_a8r8g8b8) {
++        size_t n = (size_t)(x1 - x0) * 4;
++        for (row = y0; row < y1; row++) {
++            memcpy(dst + (size_t)row * dst_stride + x0 * 4,
++                   src + (size_t)row * src_stride + x0 * bpp, n);
++        }
++    } else {
++        /* Rare formats (e.g. 16bpp during early boot): let pixman convert. */
++        pixman_image_t *d = pixman_image_create_bits(PIXMAN_x8r8g8b8, w, h,
++                                                     (uint32_t *)dst, dst_stride);
++        pixman_image_composite(PIXMAN_OP_SRC, img, NULL, d, x0, y0, 0, 0, x0, y0,
++                               x1 - x0, y1 - y0);
++        pixman_image_unref(d);
++    }
++    s->waiting_ack = true;
++    s->ack_deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 250;
++    bridge_send(s, VMABLE_EV_UPDATE, x0, y0, x1 - x0, y1 - y0, (int)++s->seq, -1);
++out:
++#ifdef __ANDROID__
++    if (locked) {
++        AHardwareBuffer_unlock(s->ahb, NULL);
++    }
++#else
++    (void)locked;
++#endif
++}
++
++#ifdef __ANDROID__
++static void bridge_take_ahb(VmableBridge *s, int w, int h)
++{
++    AHardwareBuffer *b = NULL;
++    AHardwareBuffer_Desc d;
++    int tries;
++
++    /* the handle packet follows the offer message immediately */
++    for (tries = 0; tries < 100; tries++) {
++        int rc = AHardwareBuffer_recvHandleFromUnixSocket(s->client_fd, &b);
++        if (rc == 0) {
++            break;
++        }
++        if (rc != -EAGAIN && rc != -EWOULDBLOCK) {
++            break;
++        }
++        g_usleep(1000);
++    }
++    if (!b) {
++        bridge_send(s, VMABLE_EV_AHB_STATE, 0, 0, 0, 0, 0, -1);
++        return;
++    }
++    AHardwareBuffer_describe(b, &d);
++    if (d.width != (uint32_t)s->ann_w || d.height != (uint32_t)s->ann_h ||
++        d.format != AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM) {
++        AHardwareBuffer_release(b);
++        bridge_send(s, VMABLE_EV_AHB_STATE, 0, 0, 0, 0, 0, -1);
++        return;
++    }
++    bridge_release_ahb(s);
++    s->ahb = b;
++    s->ahb_stride = d.stride * 4;
++    s->waiting_ack = false;
++    bridge_mark_all_dirty(s);
++#ifdef VMABLE_GL
++    s->gl_dirty = s->gl_scanout;
++#endif
++    bridge_send(s, VMABLE_EV_AHB_STATE, 1, w, h, 0, 0, -1);
++}
++#endif
++
++
++#ifdef VMABLE_GL
++/* ---------------------------------------------------------------- GL mode ---- */
++static const char *gl_vs =
++    "#version 300 es\n"
++    "uniform vec4 uRect; /* x0,y0,x1,y1 in texture coordinates */\n"
++    "uniform float uFlip;\n"
++    "out vec2 vUv;\n"
++    "void main() {\n"
++    "  vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));\n"
++    "  vUv = mix(uRect.xy, uRect.zw, vec2(p.x, mix(p.y, 1.0 - p.y, uFlip)));\n"
++    "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
++    "}\n";
++/* The app treats AHB pixels as BGRX (same as the memfd path) and swaps back, so write .bgr. */
++static const char *gl_fs =
++    "#version 300 es\n"
++    "precision mediump float;\n"
++    "uniform sampler2D uTex;\n"
++    "in vec2 vUv;\n"
++    "out vec4 o;\n"
++    "void main() { vec3 c = texture(uTex, vUv).rgb; o = vec4(c.bgr, 1.0); }\n";
++
++static GLuint gl_shader(GLenum type, const char *src)
++{
++    GLuint sh = glCreateShader(type);
++    GLint ok = 0;
++    glShaderSource(sh, 1, &src, NULL);
++    glCompileShader(sh);
++    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
++    if (!ok) {
++        char log[512];
++        glGetShaderInfoLog(sh, sizeof(log), NULL, log);
++        error_report("vmable-bridge: shader: %s", log);
++    }
++    return sh;
++}
++
++static bool bridge_gl_init(VmableBridge *s, Error **errp)
++{
++    static const EGLint cfg_attr[] = {
++        EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
++        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE,
++    };
++    static const EGLint ctx_attr[] = {
++        EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE,
++    };
++    static const EGLint pb_attr[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
++    EGLint n = 0;
++    GLuint vs, fs;
++
++    s->edpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
++    if (s->edpy == EGL_NO_DISPLAY || !eglInitialize(s->edpy, NULL, NULL)) {
++        error_setg(errp, "vmable-bridge: EGL display unavailable");
++        return false;
++    }
++    eglBindAPI(EGL_OPENGL_ES_API);
++    if (!eglChooseConfig(s->edpy, cfg_attr, &s->ecfg, 1, &n) || n < 1) {
++        error_setg(errp, "vmable-bridge: no GLES3 EGL config");
++        return false;
++    }
++    s->ectx = eglCreateContext(s->edpy, s->ecfg, EGL_NO_CONTEXT, ctx_attr);
++    s->esurf = eglCreatePbufferSurface(s->edpy, s->ecfg, pb_attr);
++    if (s->ectx == EGL_NO_CONTEXT || s->esurf == EGL_NO_SURFACE ||
++        !eglMakeCurrent(s->edpy, s->esurf, s->esurf, s->ectx)) {
++        error_setg(errp, "vmable-bridge: cannot create a GLES 3.2 context (0x%x)", eglGetError());
++        return false;
++    }
++    vs = gl_shader(GL_VERTEX_SHADER, gl_vs);
++    fs = gl_shader(GL_FRAGMENT_SHADER, gl_fs);
++    s->prog = glCreateProgram();
++    glAttachShader(s->prog, vs);
++    glAttachShader(s->prog, fs);
++    glLinkProgram(s->prog);
++    glDeleteShader(vs);
++    glDeleteShader(fs);
++    /* own sampler object: never touch the filtering state of the guest's textures */
++    glGenSamplers(1, &s->sampler);
++    glSamplerParameteri(s->sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glSamplerParameteri(s->sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glSamplerParameteri(s->sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glSamplerParameteri(s->sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    s->u_rect = glGetUniformLocation(s->prog, "uRect");
++    s->u_flip = glGetUniformLocation(s->prog, "uFlip");
++    info_report("vmable-bridge: GL %s / %s", (const char *)glGetString(GL_RENDERER),
++                (const char *)glGetString(GL_VERSION));
++    display_opengl = 1;
++    return true;
++}
++
++static void bridge_gl_release_target(VmableBridge *s)
++{
++    if (!s->gl || s->ectx == EGL_NO_CONTEXT) {
++        return;
++    }
++    eglMakeCurrent(s->edpy, s->esurf, s->esurf, s->ectx);
++    if (s->ahb_fbo) {
++        glDeleteFramebuffers(1, &s->ahb_fbo);
++        s->ahb_fbo = 0;
++    }
++    if (s->ahb_tex) {
++        glDeleteTextures(1, &s->ahb_tex);
++        s->ahb_tex = 0;
++    }
++    if (s->ahb_img != EGL_NO_IMAGE_KHR) {
++        eglDestroyImageKHR(s->edpy, s->ahb_img);
++        s->ahb_img = EGL_NO_IMAGE_KHR;
++    }
++}
++
++/* Wrap the app's AHardwareBuffer as a framebuffer. */
++static bool bridge_gl_bind_ahb(VmableBridge *s)
++{
++    EGLClientBuffer cb;
++    static const EGLint img_attr[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
++
++    if (s->ahb_fbo) {
++        return true;
++    }
++    cb = eglGetNativeClientBufferANDROID(s->ahb);
++    if (!cb) {
++        return false;
++    }
++    s->ahb_img = eglCreateImageKHR(s->edpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, cb, img_attr);
++    if (s->ahb_img == EGL_NO_IMAGE_KHR) {
++        warn_report("vmable-bridge: eglCreateImageKHR(AHB) failed 0x%x", eglGetError());
++        return false;
++    }
++    glGenTextures(1, &s->ahb_tex);
++    glBindTexture(GL_TEXTURE_2D, s->ahb_tex);
++    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, (GLeglImageOES)s->ahb_img);
++    glGenFramebuffers(1, &s->ahb_fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, s->ahb_fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->ahb_tex, 0);
++    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++        warn_report("vmable-bridge: AHB framebuffer incomplete");
++        bridge_gl_release_target(s);
++        return false;
++    }
++    return true;
++}
++
++/* Fallback when the app has no AHB: render into a texture and read back into the memfd. */
++static bool bridge_gl_bind_readback(VmableBridge *s, int w, int h)
++{
++    if (s->rb_fbo && s->rb_w == w && s->rb_h == h) {
++        return true;
++    }
++    if (s->rb_fbo) {
++        glDeleteFramebuffers(1, &s->rb_fbo);
++        glDeleteTextures(1, &s->rb_tex);
++    }
++    glGenTextures(1, &s->rb_tex);
++    glBindTexture(GL_TEXTURE_2D, s->rb_tex);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
++    glGenFramebuffers(1, &s->rb_fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, s->rb_fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->rb_tex, 0);
++    s->rb_w = w;
++    s->rb_h = h;
++    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
++}
++
++static void bridge_gl_flush(VmableBridge *s)
++{
++    int w = s->scan_w, h = s->scan_h;
++    bool use_ahb;
++
++    int why = !s->gl_scanout ? 1 : !s->gl_dirty ? 0 : s->waiting_ack ? 2 : s->client_fd < 0 ? 3 :
++              !s->scan_tex ? 4 : (w != s->ann_w || h != s->ann_h) ? 5 : 0;
++
++    if (why || !s->gl_dirty) {
++        /* log each new reason once: tells a stuck GL display apart from an idle guest */
++        if (why > 2 && why != s->gl_last_why) {   /* 1 = 2D mode, 2 = normal ACK wait */
++            info_report("vmable-bridge: GL frame held (%d) tex %u %dx%d announced %dx%d ack %d",
++                        why, s->scan_tex, w, h, s->ann_w, s->ann_h, s->waiting_ack);
++        }
++        s->gl_last_why = why;
++        return;
++    }
++    s->gl_last_why = 0;
++    int64_t flush_t0 = get_clock();
++    eglMakeCurrent(s->edpy, s->esurf, s->esurf, s->ectx);
++    use_ahb = s->ahb && bridge_gl_bind_ahb(s);
++    if (!use_ahb && (!s->shm || !bridge_gl_bind_readback(s, w, h))) {
++        if (!s->gl_target_warned) {
++            warn_report("vmable-bridge: no GL render target (ahb %p shm %p)", (void *)s->ahb, s->shm);
++            s->gl_target_warned = true;
++        }
++        return;
++    }
++    if (!s->gl_frames++) {
++        info_report("vmable-bridge: first GL frame tex %u %dx%d (backing %ux%u y0top %d) via %s",
++                    s->scan_tex, w, h, s->scan_bw, s->scan_bh, s->y0_top, use_ahb ? "AHB" : "readback");
++    }
++    s->gl_dirty = false;
++    glBindFramebuffer(GL_FRAMEBUFFER, use_ahb ? s->ahb_fbo : s->rb_fbo);
++    glViewport(0, 0, w, h);
++    glDisable(GL_BLEND);
++    glDisable(GL_SCISSOR_TEST);
++    glUseProgram(s->prog);
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, s->scan_tex);
++    glBindSampler(0, s->sampler);
++    glUniform4f(s->u_rect,
++                (float)s->scan_x / s->scan_bw, (float)s->scan_y / s->scan_bh,
++                (float)(s->scan_x + w) / s->scan_bw, (float)(s->scan_y + h) / s->scan_bh);
++    /*
++     * The FBO writes GL row 0 (bottom) into memory row 0, which the app shows as the top row.
++     * A bottom-up scanout (y0_top false) therefore already comes out upright; flip top-down ones.
++     */
++    glUniform1f(s->u_flip, s->y0_top ? 1.0f : 0.0f);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    glBindSampler(0, 0);
++    if (use_ahb) {
++        glFinish();
++    } else {
++        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, s->shm);
++    }
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    vmable_flush_ns += get_clock() - flush_t0;
++    s->waiting_ack = true;
++    s->ack_deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 250;
++    bridge_send(s, VMABLE_EV_UPDATE, 0, 0, w, h, (int)++s->seq, -1);
++}
++
++static bool bridge_gl_compatible(DisplayGLCtx *dgc, DisplayChangeListener *dcl);
++
++static QEMUGLContext bridge_gl_ctx_create(DisplayGLCtx *dgc, QEMUGLParams *params)
++{
++    VmableBridge *s = container_of(dgc, VmableBridge, dgc);
++    EGLint attr[] = {
++        EGL_CONTEXT_MAJOR_VERSION, params->major_ver,
++        EGL_CONTEXT_MINOR_VERSION, params->minor_ver, EGL_NONE,
++    };
++    EGLContext c;
++
++    if (attr[1] < 3) {
++        attr[1] = 3;
++        attr[3] = 0;
++    }
++    c = eglCreateContext(s->edpy, s->ecfg, s->ectx, attr);
++    if (c == EGL_NO_CONTEXT) {
++        attr[3] = 0;              /* retry GLES x.0 */
++        c = eglCreateContext(s->edpy, s->ecfg, s->ectx, attr);
++    }
++    return c == EGL_NO_CONTEXT ? NULL : (QEMUGLContext)c;
++}
++
++static void bridge_gl_ctx_destroy(DisplayGLCtx *dgc, QEMUGLContext ctx)
++{
++    VmableBridge *s = container_of(dgc, VmableBridge, dgc);
++    eglDestroyContext(s->edpy, (EGLContext)ctx);
++}
++
++static int bridge_gl_make_current(DisplayGLCtx *dgc, QEMUGLContext ctx)
++{
++    VmableBridge *s = container_of(dgc, VmableBridge, dgc);
++    EGLContext c = ctx ? (EGLContext)ctx : s->ectx;
++    int64_t t0 = get_clock();
++    int r = eglMakeCurrent(s->edpy, s->esurf, s->esurf, c) ? 0 : -1;
++    vmable_mc_n++;
++    vmable_mc_ns += get_clock() - t0;
++    return r;
++}
++
++static const DisplayGLCtxOps bridge_gl_ctx_ops = {
++    .dpy_gl_ctx_is_compatible_dcl = bridge_gl_compatible,
++    .dpy_gl_ctx_create = bridge_gl_ctx_create,
++    .dpy_gl_ctx_destroy = bridge_gl_ctx_destroy,
++    .dpy_gl_ctx_make_current = bridge_gl_make_current,
++};
++
++static void bridge_gl_scanout_disable(DisplayChangeListener *dcl)
++{
++    VmableBridge *s = container_of(dcl, VmableBridge, dcl);
++    s->gl_scanout = false;
++    s->scan_tex = 0;
++    if (s->surface && (surface_width(s->surface) != s->ann_w ||
++                       surface_height(s->surface) != s->ann_h)) {
++        bridge_announce_surface(s);
++    } else {
++        bridge_mark_all_dirty(s);
++    }
++}
++
++static void bridge_gl_scanout_texture(DisplayChangeListener *dcl, uint32_t backing_id,
++                                      bool backing_y_0_top, uint32_t backing_width,
++                                      uint32_t backing_height, uint32_t x, uint32_t y,
++                                      uint32_t w, uint32_t h, void *d3d_tex2d)
++{
++    VmableBridge *s = container_of(dcl, VmableBridge, dcl);
++    /* Only a real size change re-announces (the app then reallocates its AHardwareBuffer). */
++    bool resized = (int)w != s->ann_w || (int)h != s->ann_h;
++
++    s->gl_texsets++;
++    s->gl_scanout = true;
++    s->scan_tex = backing_id;
++    s->y0_top = backing_y_0_top;
++    s->scan_bw = backing_width;
++    s->scan_bh = backing_height;
++    s->scan_x = x;
++    s->scan_y = y;
++    s->scan_w = w;
++    s->scan_h = h;
++    s->gl_dirty = true;
++    if (resized) {
++        bridge_release_ahb(s);       /* the app offers a buffer of the new size */
++        bridge_announce_dims(s, w, h);
++    }
++}
++
++static void bridge_gl_update(DisplayChangeListener *dcl, uint32_t x, uint32_t y,
++                             uint32_t w, uint32_t h)
++{
++    VmableBridge *s = container_of(dcl, VmableBridge, dcl);
++    s->gl_updates++;
++    s->gl_dirty = true;
++    bridge_gl_flush(s);
++}
++#endif /* VMABLE_GL */
++
++extern uint64_t vmable_key_in, vmable_key_queued, vmable_key_dropped,
++                vmable_key_dispatched, vmable_key_nohandler;
++extern uint64_t vmable_tlbi_bcast, vmable_tlb_rdv;
++
++static void bridge_refresh(DisplayChangeListener *dcl)
++{
++    VmableBridge *s = container_of(dcl, VmableBridge, dcl);
++
++    graphic_hw_update(dcl->con);
++#ifdef VMABLE_GL
++    if (s->gl) {
++        int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++        if (now - s->gl_stat_ms >= 5000) {
++            s->gl_stat_ms = now;
++            info_report("vmable-bridge: stat scanout %d tex %u %ux%u ann %dx%d dirty %d ack %d "
++                        "ahb %d sent %" PRIu64 " texsets %" PRIu64 " glupd %" PRIu64 " to %" PRIu64
++                        " keys %" PRIu64 "/%" PRIu64 " core in %" PRIu64 " q %" PRIu64 " drop %" PRIu64
++                        " disp %" PRIu64 " noh %" PRIu64 " tlbi %" PRIu64 " rdv %" PRIu64
++                        " | gpu cmds %" PRIu64 " %" PRIu64 "ms mc %" PRIu64 " %" PRIu64 "ms flush %" PRIu64 "ms",
++                        s->gl_scanout, s->scan_tex, s->scan_w, s->scan_h, s->ann_w, s->ann_h,
++                        s->gl_dirty, s->waiting_ack, s->ahb != NULL, s->gl_frames, s->gl_texsets,
++                        s->gl_updates, s->ack_timeouts, s->keys_down, s->keys_up,
++                        vmable_key_in, vmable_key_queued, vmable_key_dropped,
++                        vmable_key_dispatched, vmable_key_nohandler,
++                        qatomic_read(&vmable_tlbi_bcast), qatomic_read(&vmable_tlb_rdv),
++                        vmable_cmd_n, vmable_cmd_ns / 1000000, vmable_mc_n, vmable_mc_ns / 1000000,
++                        vmable_flush_ns / 1000000);
++        }
++    }
++#endif
++    if (s->waiting_ack && qemu_clock_get_ms(QEMU_CLOCK_REALTIME) > s->ack_deadline) {
++        /*
++         * The UPDATE or its ACK was lost (both sides send non-blocking; a busy main loop can
++         * fill the socket). Without this the display froze for good, e.g. black once GNOME
++         * started. Re-send the whole frame.
++         */
++        s->waiting_ack = false;
++        bridge_mark_all_dirty(s);
++#ifdef VMABLE_GL
++        s->gl_dirty = s->gl_scanout;
++#endif
++        if (!(s->ack_timeouts++ & 63)) {
++            warn_report("vmable-bridge: frame ACK timed out, re-sending (%" PRIu64 " so far)",
++                        s->ack_timeouts);
++        }
++    }
++#ifdef VMABLE_GL
++    if (s->gl_scanout) {
++        bridge_gl_flush(s);
++        return;
++    }
++#endif
++    bridge_flush(s);
++}
++
++static const DisplayChangeListenerOps bridge_dcl_ops = {
++    .dpy_name = "vmable-bridge",
++    .dpy_refresh = bridge_refresh,
++    .dpy_gfx_update = bridge_gfx_update,
++    .dpy_gfx_switch = bridge_gfx_switch,
++};
++
++#ifdef VMABLE_GL
++static const DisplayChangeListenerOps bridge_dcl_gl_ops = {
++    .dpy_name = "vmable-bridge-gl",
++    .dpy_refresh = bridge_refresh,
++    .dpy_gfx_update = bridge_gfx_update,
++    .dpy_gfx_switch = bridge_gfx_switch,
++    .dpy_gl_scanout_disable = bridge_gl_scanout_disable,
++    .dpy_gl_scanout_texture = bridge_gl_scanout_texture,
++    .dpy_gl_update = bridge_gl_update,
++};
++
++static bool bridge_gl_compatible(DisplayGLCtx *dgc, DisplayChangeListener *dcl)
++{
++    return dcl->ops == &bridge_dcl_gl_ops;
++}
++#endif
++
++static void bridge_touch_frame(VmableBridge *s)
++{
++    int i;
++
++    for (i = 0; i < VMABLE_TOUCH_SLOTS; i++) {
++        VmableTouchSlot *t = &s->touch[i];
++        if (t->active) {
++            qemu_input_queue_mtt(s->con, t->was_active ? INPUT_MULTI_TOUCH_TYPE_UPDATE
++                                                       : INPUT_MULTI_TOUCH_TYPE_BEGIN,
++                                 i, i);
++            qemu_input_queue_mtt_abs(s->con, INPUT_AXIS_X, t->x, 0, VMABLE_ABS_MAX, i, i);
++            qemu_input_queue_mtt_abs(s->con, INPUT_AXIS_Y, t->y, 0, VMABLE_ABS_MAX, i, i);
++        } else if (t->was_active) {
++            qemu_input_queue_mtt(s->con, INPUT_MULTI_TOUCH_TYPE_END, i, -1);
++        }
++        t->was_active = t->active;
++    }
++    qemu_input_event_sync();
++}
++
++static void bridge_wheel(VmableBridge *s, int steps, InputButton pos, InputButton neg)
++{
++    InputButton b = steps > 0 ? pos : neg;
++    int n = abs(steps);
++
++    while (n-- > 0) {
++        qemu_input_queue_btn(s->con, b, true);
++        qemu_input_event_sync();
++        qemu_input_queue_btn(s->con, b, false);
++        qemu_input_event_sync();
++    }
++}
++
++static void bridge_handle(VmableBridge *s, const VmableMsg *m)
++{
++    switch (m->type) {
++    case VMABLE_IN_KEY: {
++        int q = qemu_input_linux_to_qcode(m->a);
++        if (m->b) { s->keys_down++; } else { s->keys_up++; }
++        if (q) {
++            qemu_input_event_send_key_qcode(s->con, q, m->b != 0);
++            /*
++             * Space key edges 20 ms apart (a fast typist's pace). Closer than one USB poll, a
++             * press and release in the same HID report are invisible to the guest. Faster bursts
++             * (adb input text, pasted text) overflow the guest kernel's evdev buffer (about 16
++             * keys) while gnome-shell is stalled under TCG: the kernel sends SYN_DROPPED and
++             * libinput throws away whole keystrokes, sometimes leaving one autorepeating.
++             * QEMU's key queue holds the backlog meanwhile, so nothing is lost on our side.
++             */
++            qemu_input_event_send_key_delay(20);
++        }
++        break;
++    }
++    case VMABLE_IN_ABS:
++        qemu_input_queue_abs(s->con, INPUT_AXIS_X, m->a, 0, VMABLE_ABS_MAX);
++        qemu_input_queue_abs(s->con, INPUT_AXIS_Y, m->b, 0, VMABLE_ABS_MAX);
++        qemu_input_event_sync();
++        break;
++    case VMABLE_IN_BTN:
++        if (m->a >= 0 && m->a < INPUT_BUTTON__MAX) {
++            qemu_input_queue_btn(s->con, m->a, m->b != 0);
++            qemu_input_event_sync();
++        }
++        break;
++    case VMABLE_IN_REL:
++        qemu_input_queue_rel(s->con, INPUT_AXIS_X, m->a);
++        qemu_input_queue_rel(s->con, INPUT_AXIS_Y, m->b);
++        qemu_input_event_sync();
++        break;
++    case VMABLE_IN_WHEEL:
++        bridge_wheel(s, m->a, INPUT_BUTTON_WHEEL_UP, INPUT_BUTTON_WHEEL_DOWN);
++        bridge_wheel(s, m->b, INPUT_BUTTON_WHEEL_RIGHT, INPUT_BUTTON_WHEEL_LEFT);
++        break;
++    case VMABLE_IN_TOUCH:
++        if (m->a >= 0 && m->a < VMABLE_TOUCH_SLOTS) {
++            VmableTouchSlot *t = &s->touch[m->a];
++            t->x = MIN(MAX(m->c, 0), VMABLE_ABS_MAX);
++            t->y = MIN(MAX(m->d, 0), VMABLE_ABS_MAX);
++            t->active = !(m->b == INPUT_MULTI_TOUCH_TYPE_END ||
++                          m->b == INPUT_MULTI_TOUCH_TYPE_CANCEL);
++        }
++        break;
++    case VMABLE_IN_TOUCH_FRAME:
++        bridge_touch_frame(s);
++        break;
++    case VMABLE_IN_ACK:
++        if ((uint32_t)m->a == s->seq) {
++            s->waiting_ack = false;
++        }
++        break;
++    case VMABLE_IN_BATTERY:
++        vmable_battery_set(MAX(m->a, 0), m->b & 1, (m->b & 2) != 0, MAX(m->c, 0), MAX(m->d, 0));
++        break;
++    case VMABLE_IN_AHB_OFFER:
++#ifdef __ANDROID__
++        bridge_take_ahb(s, m->a, m->b);
++#endif
++        break;
++    case VMABLE_IN_REFRESH:
++        if (m->a >= 1 && m->a <= 1000) {
++            s->dcl.update_interval = m->a;
++            update_displaychangelistener(&s->dcl, m->a);
++        }
++        break;
++    default:
++        break;
++    }
++}
++
++static void bridge_disconnect(VmableBridge *s)
++{
++    int i;
++
++    bridge_release_ahb(s);
++    if (s->client_fd >= 0) {
++        qemu_set_fd_handler(s->client_fd, NULL, NULL, NULL);
++        close(s->client_fd);
++        s->client_fd = -1;
++    }
++    /* release any touches that were held when the app went away */
++    for (i = 0; i < VMABLE_TOUCH_SLOTS; i++) {
++        s->touch[i].active = false;
++    }
++    bridge_touch_frame(s);
++    s->waiting_ack = false;
++}
++
++static void bridge_client_read(void *opaque)
++{
++    VmableBridge *s = opaque;
++    VmableMsg m;
++    int i;
++
++    for (i = 0; i < 256; i++) {
++        ssize_t n = recv(s->client_fd, &m, sizeof(m), MSG_DONTWAIT);
++        if (n == sizeof(m)) {
++            bridge_handle(s, &m);
++            continue;
++        }
++        if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
++            break;
++        }
++        bridge_disconnect(s);
++        return;
++    }
++#ifdef VMABLE_GL
++    if (s->gl_scanout) {
++        bridge_gl_flush(s);
++        return;
++    }
++#endif
++    bridge_flush(s);
++}
++
++static void bridge_mouse_mode(Notifier *n, void *data)
++{
++    VmableBridge *s = container_of(n, VmableBridge, mouse_mode_notifier);
++
++    bridge_send(s, VMABLE_EV_MOUSE_MODE, qemu_input_is_absolute(s->con), 0, 0, 0, 0, -1);
++}
++
++static void bridge_accept(void *opaque)
++{
++    VmableBridge *s = opaque;
++    int fd = accept4(s->listen_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
++
++    if (fd < 0) {
++        return;
++    }
++    if (s->client_fd >= 0) {
++        bridge_disconnect(s); /* newest client wins (app restarted) */
++    }
++    s->client_fd = fd;
++    qemu_set_fd_handler(fd, bridge_client_read, NULL, s);
++    bridge_send(s, VMABLE_EV_HELLO, VMABLE_PROTO_VERSION, 0, 0, 0, 0, -1);
++    bridge_send(s, VMABLE_EV_MOUSE_MODE, qemu_input_is_absolute(s->con), 0, 0, 0, 0, -1);
++    bridge_announce_surface(s);
++}
++
++static void bridge_machine_done(Notifier *n, void *data);
++
++static void bridge_complete(UserCreatable *uc, Error **errp)
++{
++    VmableBridge *s = VMABLE_BRIDGE(uc);
++    struct sockaddr_un addr = { .sun_family = AF_UNIX };
++
++    if (!s->path || strlen(s->path) >= sizeof(addr.sun_path)) {
++        error_setg(errp, "vmable-bridge: 'path' missing or too long");
++        return;
++    }
++    unlink(s->path);
++    s->listen_fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++    if (s->listen_fd < 0) {
++        error_setg_errno(errp, errno, "vmable-bridge: socket");
++        return;
++    }
++    pstrcpy(addr.sun_path, sizeof(addr.sun_path), s->path);
++    if (bind(s->listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
++        listen(s->listen_fd, 1) < 0) {
++        error_setg_errno(errp, errno, "vmable-bridge: bind %s", s->path);
++        close(s->listen_fd);
++        s->listen_fd = -1;
++        return;
++    }
++    if (s->gl) {
++#ifdef VMABLE_GL
++        if (!bridge_gl_init(s, errp)) {
++            close(s->listen_fd);
++            s->listen_fd = -1;
++            return;
++        }
++#else
++        error_setg(errp, "vmable-bridge: gl=on needs an Android build with OpenGL");
++        return;
++#endif
++    }
++    /* consoles only exist once the machine is built */
++    s->machine_done.notify = bridge_machine_done;
++    qemu_add_machine_init_done_notifier(&s->machine_done);
++}
++
++static void bridge_machine_done(Notifier *n, void *data)
++{
++    VmableBridge *s = container_of(n, VmableBridge, machine_done);
++
++    s->con = qemu_console_lookup_default();
++    if (!s->con) {
++        error_report("vmable-bridge: no graphic console; add -device ramfb");
++        return;
++    }
++    qemu_set_fd_handler(s->listen_fd, bridge_accept, NULL, s);
++    s->dcl.ops = &bridge_dcl_ops;
++#ifdef VMABLE_GL
++    if (s->gl) {
++        s->dgc.ops = &bridge_gl_ctx_ops;
++        qemu_console_set_display_gl_ctx(s->con, &s->dgc);
++        s->dcl.ops = &bridge_dcl_gl_ops;
++    }
++#endif
++    s->dcl.con = s->con;
++    s->dcl.update_interval = s->refresh_ms;
++    register_displaychangelistener(&s->dcl);
++    update_displaychangelistener(&s->dcl, s->refresh_ms);
++
++    s->mouse_mode_notifier.notify = bridge_mouse_mode;
++    qemu_add_mouse_mode_change_notifier(&s->mouse_mode_notifier);
++}
++
++static char *bridge_get_path(Object *obj, Error **errp)
++{
++    return g_strdup(VMABLE_BRIDGE(obj)->path);
++}
++
++static void bridge_set_path(Object *obj, const char *v, Error **errp)
++{
++    VmableBridge *s = VMABLE_BRIDGE(obj);
++    g_free(s->path);
++    s->path = g_strdup(v);
++}
++
++static bool bridge_get_gl(Object *obj, Error **errp)
++{
++    return VMABLE_BRIDGE(obj)->gl;
++}
++
++static void bridge_set_gl(Object *obj, bool v, Error **errp)
++{
++    VMABLE_BRIDGE(obj)->gl = v;
++}
++
++static void bridge_init(Object *obj)
++{
++    VmableBridge *s = VMABLE_BRIDGE(obj);
++
++    s->listen_fd = -1;
++    s->client_fd = -1;
++    s->shm_fd = -1;
++    s->refresh_ms = 16;
++    object_property_add_uint32_ptr(obj, "refresh-ms", &s->refresh_ms, OBJ_PROP_FLAG_READWRITE);
++#ifdef VMABLE_GL
++    s->ahb_img = EGL_NO_IMAGE_KHR;
++#endif
++}
++
++static void bridge_finalize(Object *obj)
++{
++    VmableBridge *s = VMABLE_BRIDGE(obj);
++
++    bridge_disconnect(s);
++    if (s->listen_fd >= 0) {
++        qemu_set_fd_handler(s->listen_fd, NULL, NULL, NULL);
++        close(s->listen_fd);
++        unlink(s->path);
++    }
++    if (s->dcl.ops) {
++        unregister_displaychangelistener(&s->dcl);
++        qemu_remove_mouse_mode_change_notifier(&s->mouse_mode_notifier);
++    }
++    bridge_free_shm(s);
++    g_free(s->path);
++}
++
++static void bridge_class_init(ObjectClass *oc, const void *data)
++{
++    UserCreatableClass *ucc = USER_CREATABLE_CLASS(oc);
++
++    ucc->complete = bridge_complete;
++    object_class_property_add_str(oc, "path", bridge_get_path, bridge_set_path);
++    object_class_property_add_bool(oc, "gl", bridge_get_gl, bridge_set_gl);
++}
++
++static const TypeInfo bridge_info = {
++    .name = TYPE_VMABLE_BRIDGE,
++    .parent = TYPE_OBJECT,
++    .class_init = bridge_class_init,
++    .instance_size = sizeof(VmableBridge),
++    .instance_init = bridge_init,
++    .instance_finalize = bridge_finalize,
++    .interfaces = (const InterfaceInfo[]) {
++        { TYPE_USER_CREATABLE },
++        { }
++    }
++};
++
++static void bridge_register_types(void)
++{
++    type_register_static(&bridge_info);
++}
++
++type_init(bridge_register_types);
+diff -ruN a/util/coroutine-asm64.c b/util/coroutine-asm64.c
+--- a/util/coroutine-asm64.c	1970-01-01 07:00:00.000000000 +0700
++++ b/util/coroutine-asm64.c	1970-01-01 07:00:00.000000000 +0700
+@@ -0,0 +1,153 @@
++/*
++ * VMable: AArch64 coroutine backend with a hand-written stack switch.
++ *
++ * Why: on Android the only POSIX backend is sigaltstack, which jumps between stacks with
++ * bionic's sigsetjmp/siglongjmp. Bionic signs the saved return address with PAC (paciasp)
++ * and longjmp ends in autiasp; on cores with FEAT_FPAC (Cortex-A720/X4, Snapdragon 8 Gen 3)
++ * jumping into a jmp_buf taken on another coroutine stack fails authentication and the
++ * process dies with SIGILL (ILL_ILLOPN) during block I/O.
++ *
++ * This switch saves only the AAPCS64 callee-saved state (x19-x30, d8-d15, sp) and never
++ * touches x18 (Android's shadow-call-stack / platform register), so coroutines may resume
++ * on any thread. Each function still signs/authenticates its own LR against its own frame,
++ * which stays valid because every stack is restored exactly as it was left.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++#include "qemu/osdep.h"
++#include "qemu/coroutine_int.h"
++#include "qemu/coroutine-tls.h"
++
++typedef struct {
++    Coroutine base;
++    void *stack;
++    size_t stack_size;
++    void *sp;          /* saved stack pointer while switched out */
++} CoroutineAsm64;
++
++QEMU_DEFINE_STATIC_CO_TLS(Coroutine *, current);
++QEMU_DEFINE_STATIC_CO_TLS(CoroutineAsm64, leader);
++
++/*
++ * void *vmable_co_switch(void **save_sp, void *new_sp, void *arg)
++ * Saves callee-saved registers on the current stack, stores sp in *save_sp, loads new_sp,
++ * restores that stack's registers and returns arg on it.
++ */
++void *vmable_co_switch(void **save_sp, void *new_sp, void *arg);
++void vmable_co_start(void);
++
++asm(
++    ".text\n"
++    ".balign 16\n"
++    ".global vmable_co_switch\n"
++    ".type vmable_co_switch, %function\n"
++    "vmable_co_switch:\n"
++    "  hint #34\n"                      /* bti c */
++    "  sub sp, sp, #0xa0\n"
++    "  stp x19, x20, [sp, #0x00]\n"
++    "  stp x21, x22, [sp, #0x10]\n"
++    "  stp x23, x24, [sp, #0x20]\n"
++    "  stp x25, x26, [sp, #0x30]\n"
++    "  stp x27, x28, [sp, #0x40]\n"
++    "  stp x29, x30, [sp, #0x50]\n"
++    "  stp d8,  d9,  [sp, #0x60]\n"
++    "  stp d10, d11, [sp, #0x70]\n"
++    "  stp d12, d13, [sp, #0x80]\n"
++    "  stp d14, d15, [sp, #0x90]\n"
++    "  mov x9, sp\n"
++    "  str x9, [x0]\n"
++    "  mov sp, x1\n"
++    "  ldp x19, x20, [sp, #0x00]\n"
++    "  ldp x21, x22, [sp, #0x10]\n"
++    "  ldp x23, x24, [sp, #0x20]\n"
++    "  ldp x25, x26, [sp, #0x30]\n"
++    "  ldp x27, x28, [sp, #0x40]\n"
++    "  ldp x29, x30, [sp, #0x50]\n"
++    "  ldp d8,  d9,  [sp, #0x60]\n"
++    "  ldp d10, d11, [sp, #0x70]\n"
++    "  ldp d12, d13, [sp, #0x80]\n"
++    "  ldp d14, d15, [sp, #0x90]\n"
++    "  add sp, sp, #0xa0\n"
++    "  mov x0, x2\n"
++    "  ret\n"
++    ".size vmable_co_switch, . - vmable_co_switch\n"
++    /* first entry of a new coroutine: x19 = CoroutineAsm64 *, x0 = arg from the switch */
++    ".balign 16\n"
++    ".global vmable_co_start\n"
++    ".type vmable_co_start, %function\n"
++    "vmable_co_start:\n"
++    "  hint #34\n"
++    "  mov x29, xzr\n"                  /* terminate frame chain for unwinders */
++    "  mov x30, xzr\n"
++    "  mov x0, x19\n"
++    "  bl vmable_co_main\n"
++    "  brk #0x3e8\n"                    /* vmable_co_main never returns */
++    ".size vmable_co_start, . - vmable_co_start\n"
++);
++
++G_NORETURN void vmable_co_main(CoroutineAsm64 *self) __attribute__((used));
++
++G_NORETURN void vmable_co_main(CoroutineAsm64 *self)
++{
++    Coroutine *co = &self->base;
++
++    while (true) {
++        co->entry(co->entry_arg);
++        qemu_coroutine_switch(co, co->caller, COROUTINE_TERMINATE);
++    }
++}
++
++Coroutine *qemu_coroutine_new(void)
++{
++    CoroutineAsm64 *co = g_malloc0(sizeof(*co));
++    uint64_t *frame;
++
++    co->stack_size = COROUTINE_STACK_SIZE;
++    co->stack = qemu_alloc_stack(&co->stack_size);
++
++    /* Fake a switched-out frame whose "return" lands in vmable_co_start. */
++    frame = (uint64_t *)(((uintptr_t)co->stack + co->stack_size - 0xa0) & ~(uintptr_t)15);
++    memset(frame, 0, 0xa0);
++    frame[0] = (uintptr_t)co;                 /* x19 */
++    frame[10] = 0;                            /* x29 */
++    frame[11] = (uintptr_t)vmable_co_start;    /* x30 */
++    co->sp = frame;
++    return &co->base;
++}
++
++void qemu_coroutine_delete(Coroutine *co_)
++{
++    CoroutineAsm64 *co = DO_UPCAST(CoroutineAsm64, base, co_);
++
++    qemu_free_stack(co->stack, co->stack_size);
++    g_free(co);
++}
++
++CoroutineAction qemu_coroutine_switch(Coroutine *from_, Coroutine *to_,
++                                      CoroutineAction action)
++{
++    CoroutineAsm64 *from = DO_UPCAST(CoroutineAsm64, base, from_);
++    CoroutineAsm64 *to = DO_UPCAST(CoroutineAsm64, base, to_);
++
++    set_current(to_);
++    return (CoroutineAction)(uintptr_t)vmable_co_switch(&from->sp, to->sp,
++                                                       (void *)(uintptr_t)action);
++}
++
++Coroutine *qemu_coroutine_self(void)
++{
++    Coroutine *self = get_current();
++
++    if (!self) {
++        self = &get_ptr_leader()->base;
++        set_current(self);
++    }
++    return self;
++}
++
++bool qemu_in_coroutine(void)
++{
++    Coroutine *self = get_current();
++
++    return self && self->caller;
++}
+diff -ruN a/util/oslib-posix.c b/util/oslib-posix.c
+--- a/util/oslib-posix.c	2026-02-13 11:45:58.000000000 +0700
++++ b/util/oslib-posix.c	2026-12-10 18:20:43.697082570 +0700
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include <sys/mman.h>
+ #include <termios.h>
+ 
+ #include <glib/gprintf.h>
+@@ -1010,7 +1011,13 @@
+     g_string_printf(shm_name, "/qemu-" FMT_pid "-shm-%d", getpid(),
+                     cur_sequence);
+ 
++#ifdef __ANDROID__
++    /* VMable: bionic has no shm_open; anonymous memfd gives the same semantics. */
++    (void)oflag; (void)mode;
++    fd = memfd_create(shm_name->str + 1, MFD_CLOEXEC);
++#else
+     fd = shm_open(shm_name->str, oflag, mode);
++#endif
+     if (fd < 0) {
+         error_setg_errno(errp, errno,
+                          "failed to create POSIX shared memory");
+@@ -1022,7 +1029,9 @@
+      * POSIX shared memory object. However it will remain allocated as long as
+      * there are file descriptors pointing to it.
+      */
++#ifndef __ANDROID__
+     shm_unlink(shm_name->str);
++#endif
+ 
+     if (ftruncate(fd, size) == -1) {
+         error_setg_errno(errp, errno,

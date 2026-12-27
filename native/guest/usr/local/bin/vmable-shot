@@ -1,0 +1,16 @@
+#!/usr/bin/gjs -m
+// Take a screenshot of the running GNOME session:  vmable-shot FILE.png
+// The shell only answers the desktop's own services, so stand in for the one that handles the PrtSc key.
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+const file = ARGV[0] ?? '/home/ubuntu/shot.png';
+const loop = new GLib.MainLoop(null, false);
+Gio.bus_own_name(Gio.BusType.SESSION, 'org.gnome.SettingsDaemon.MediaKeys', Gio.BusNameOwnerFlags.REPLACE, null, bus => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => { // let the shell notice the new owner
+    bus.call('org.gnome.Shell.Screenshot', '/org/gnome/Shell/Screenshot', 'org.gnome.Shell.Screenshot', 'Screenshot',
+        new GLib.Variant('(bbs)', [false, false, file]), null, Gio.DBusCallFlags.NONE, 15000, null, (b, r) => {
+            try { print(b.call_finish(r).print(false)); } catch (e) { print(e.message); }
+            loop.quit();
+        });
+    return GLib.SOURCE_REMOVE;
+}), () => { print('no session bus'); loop.quit(); });
+loop.run();

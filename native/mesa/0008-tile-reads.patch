@@ -1,0 +1,33 @@
+On Adreno 7xx a tile is loaded and cleared by event blits, which write through a cache of their own. A shader that reads the
+framebuffer (Chrome's text and blending do) reads the tile through UCHE and got what an earlier tile had left there: pieces of
+other lines inside of letters. Turnip cleans that cache before such reads, freedreno did not.
+
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_gmem.cc b/src/gallium/drivers/freedreno/a6xx/fd6_gmem.cc
+index 23e34af..1b7174e 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_gmem.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_gmem.cc
+@@ -2168,6 +2168,7 @@ static void
+ fd6_emit_tile(struct fd_batch *batch, const struct fd_tile *tile)
+ {
+    fd_cs cs(batch->gmem);
++   bool blits_pending = !!batch->tile_loads;
+ 
+    foreach_subpass (subpass, batch) {
+       if (subpass->subpass_clears) {
+@@ -2176,6 +2177,16 @@ fd6_emit_tile(struct fd_batch *batch, const struct fd_tile *tile)
+          trace_end_clears(&batch->trace, cs);
+       }
+ 
++      /* Loads and clears are event blits.  What they write must reach GMEM
++       * before a shader reads the framebuffer through UCHE, otherwise it
++       * sees what an earlier tile left there (tu_flush_for_access() does the
++       * same for input attachments):
++       */
++      if ((CHIP >= A7XX) && (batch->gmem_reason & FD_GMEM_FB_READ) &&
++          (blits_pending || subpass->subpass_clears))
++         fd6_emit_flushes<CHIP>(batch->ctx, cs, FD6_BLIT_CLEAN_CACHE);
++      blits_pending = false;
++
+       emit_lrz<CHIP>(cs, batch, subpass);
+ 
+       fd6_emit_ib<CHIP>(cs, subpass->draw);

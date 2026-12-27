@@ -1,0 +1,455 @@
+--- a/src/gallium/drivers/zink/zink_batch.c
++++ b/src/gallium/drivers/zink/zink_batch.c
+@@ -926,7 +926,7 @@
+       /* Add the batch's fence as a write fence if the batch wrote the image,
+        * otherwise as a read fence, which only later writers wait for.
+        */
+-      if (res->obj->exportable_dmabuf) {
++      if (res->obj->exportable_dmabuf && zink_screen_has_sync_files(screen)) {
+          bool write = entry->data != NULL;
+          for (; res; res = zink_resource(res->base.b.next))
+             zink_screen_import_dmabuf_semaphore(screen, res, sem[i++], write);
+--- a/src/gallium/drivers/zink/zink_compiler.c
++++ b/src/gallium/drivers/zink/zink_compiler.c
+@@ -3114,7 +3114,8 @@
+       bool can_remove = false;
+       if (!nir_find_variable_with_location(consumer, nir_var_shader_in, VARYING_SLOT_PSIZ)) {
+          /* maintenance5 guarantees "A default size of 1.0 is used if PointSize is not written" */
+-         if (!var->data.explicit_xfb_buffer && delete_psiz_store(producer, true))
++         if ((screen->info.have_KHR_maintenance5 || screen->info.have_vulkan14) &&
++             !var->data.explicit_xfb_buffer && delete_psiz_store(producer, true))
+             can_remove = !(producer->info.outputs_written & VARYING_BIT_PSIZ);
+          else if (consumer->info.stage != MESA_SHADER_FRAGMENT)
+             can_remove = !var->data.explicit_location;
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -717,6 +717,15 @@
+    return VK_NULL_HANDLE;
+ }
+ 
++/* What stands in an empty slot: nothing, or a small buffer if the driver does not know nullDescriptor. */
++ALWAYS_INLINE static VkBuffer
++no_buffer(struct zink_context *ctx)
++{
++   if (zink_screen(ctx->base.screen)->info.rb2_feats.nullDescriptor || !ctx->dummy_xfb_buffer)
++      return VK_NULL_HANDLE;
++   return zink_resource(ctx->dummy_xfb_buffer)->obj->buffer;
++}
++
+ ALWAYS_INLINE static struct zink_resource *
+ update_descriptor_state_ubo_db(struct zink_context *ctx, mesa_shader_stage shader, unsigned slot, struct zink_resource *res)
+ {
+@@ -756,7 +765,8 @@
+       }
+ #endif
+    } else {
+-      ctx->di.t.ubos[shader][slot].buffer = VK_NULL_HANDLE;
++      ctx->di.t.ubos[shader][slot].buffer = no_buffer(ctx);
++      ctx->di.t.ubos[shader][slot].offset = 0;
+       ctx->di.t.ubos[shader][slot].range = VK_WHOLE_SIZE;
+    }
+    return res;
+@@ -785,7 +795,8 @@
+       ctx->di.t.ssbos[shader][slot].buffer = res->obj->buffer;
+       ctx->di.t.ssbos[shader][slot].range = ctx->ssbos[shader][slot].buffer_size;
+    } else {
+-      ctx->di.t.ssbos[shader][slot].buffer = VK_NULL_HANDLE;
++      ctx->di.t.ssbos[shader][slot].buffer = no_buffer(ctx);
++      ctx->di.t.ssbos[shader][slot].offset = 0;
+       ctx->di.t.ssbos[shader][slot].range = VK_WHOLE_SIZE;
+    }
+    return res;
+@@ -1054,7 +1065,8 @@
+          NULL,
+          VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
+       };
+-      bvci.pNext = &usage;
++      if (screen->info.have_KHR_maintenance5 || screen->info.have_vulkan14)
++         bvci.pNext = &usage;
+       if (zink_get_format_props(screen, format)->bufferFeatures & VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT)
+          usage.usage |= VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
+ 
+@@ -1654,7 +1666,7 @@
+          buffers[i] = res->obj->buffer;
+          buffer_offsets[i] = vb->buffer_offset;
+       } else {
+-         buffers[i] = VK_NULL_HANDLE;
++         buffers[i] = no_buffer(ctx);
+          buffer_offsets[i] = 0;
+       }
+    }
+@@ -4739,6 +4751,18 @@
+       memcpy(ctx->sample_locations, locations, size);
+ }
+ 
++/* Whether the batch draws into a buffer that others read without asking for a fence. The compositor's own screen buffers
++ * are not among them where it can have one: it waits for that before it shows a frame. */
++static bool
++draws_for_others(struct zink_batch_state *bs, struct zink_screen *screen)
++{
++   hash_table_foreach(&bs->exports, entry) {
++      if (!((struct zink_resource *)entry->key)->ro_scanout || !screen->info.have_KHR_external_semaphore_fd)
++         return true;
++   }
++   return false;
++}
++
+ static void
+ zink_flush(struct pipe_context *pctx,
+            struct pipe_fence_handle **pfence,
+@@ -4809,6 +4833,8 @@
+    }
+ 
+    bool has_work = ctx->bs->has_work | ctx->bs->has_reordered_work | ctx->bs->has_unsync;
++   /* Without sync files nobody else can wait for what is drawn into a shared buffer, so it has to be finished here. */
++   bool finish_shared = !deferred && has_work && !zink_screen_has_sync_files(screen) && draws_for_others(ctx->bs, screen);
+    if (!has_work) {
+       if (pfence) {
+          /* reuse last fence */
+@@ -4886,8 +4912,10 @@
+       }
+    }
+    if (bs) {
+-      if (!(flags & (PIPE_FLUSH_DEFERRED | PIPE_FLUSH_ASYNC)))
++      if (!(flags & (PIPE_FLUSH_DEFERRED | PIPE_FLUSH_ASYNC)) || finish_shared)
+          sync_flush(ctx, bs);
++      if (finish_shared)
++         zink_screen_timeline_wait(screen, bs->fence.batch_id, OS_TIMEOUT_INFINITE);
+    }
+ }
+ 
+--- a/src/gallium/drivers/zink/zink_device_info.py
++++ b/src/gallium/drivers/zink/zink_device_info.py
+@@ -68,8 +68,7 @@
+               features=True),
+     Extension("VK_KHR_maintenance5",
+               alias="maint5",
+-              features=True, properties=True,
+-              required=True),
++              features=True, properties=True),
+     Extension("VK_KHR_maintenance6",
+               alias="maint6",
+               features=True, properties=True),
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2255,6 +2255,16 @@
+    struct zink_screen *screen = zink_screen(pscreen);
+    struct zink_resource *res = struct_pool_alloc(&screen->resource_structs);
+ 
++   /* Arm's driver, which is what Venus stands for on a phone, takes a linear dma-buf only by its modifier.
++    * (Without modifiers a shared image is always linear.) */
++   static const uint64_t linear_modifier = DRM_FORMAT_MOD_LINEAR;
++   if (!modifiers_count && !whandle && templ->target != PIPE_BUFFER && zink_driverid(screen) == VK_DRIVER_ID_MESA_VENUS &&
++       (templ->bind & (PIPE_BIND_SHARED | ZINK_BIND_DMABUF)) &&
++       screen->info.have_EXT_image_drm_format_modifier) {
++      modifiers = &linear_modifier;
++      modifiers_count = 1;
++   }
++
+    if (modifiers_count > 0 && screen->info.have_EXT_image_drm_format_modifier) {
+       /* for rebinds */
+       res->modifiers_count = modifiers_count;
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -751,7 +751,7 @@
+    caps->ignored_output_varyings[MESA_SHADER_MESH] = 0;
+ 
+    /* nullDescriptor is required */
+-   caps->null_textures = true;
++   caps->null_textures = screen->info.rb2_feats.nullDescriptor;
+    /* support OVR_multiview and OVR_multiview2 */
+    caps->multiview = screen->info.feats11.multiview * 2;
+    caps->texrect = false;
+@@ -889,8 +889,8 @@
+       (screen->info.have_vulkan12 && screen->info.feats11.shaderDrawParameters) ||
+       screen->info.have_KHR_shader_draw_parameters;
+ 
+-   caps->vertex_element_instance_divisor =
+-      screen->info.have_EXT_vertex_attribute_divisor;
++   /* Without the extension (Arm's driver) every divisor is 1, which is what nearly all programs ask for. */
++   caps->vertex_element_instance_divisor = true;
+ 
+    caps->max_vertex_streams = screen->info.tf_props.maxTransformFeedbackStreams;
+ 
+@@ -2576,6 +2576,8 @@
+    };
+ 
+    VkSemaphore sem = VK_NULL_HANDLE;
++   if (!zink_screen_has_sync_files(screen))
++      return sem;
+    if (util_dynarray_contains(&screen->fd_semaphores, VkSemaphore)) {
+       simple_mtx_lock(&screen->semaphores_lock);
+       if (util_dynarray_contains(&screen->fd_semaphores, VkSemaphore))
+@@ -2618,7 +2620,7 @@
+    VkSemaphore sem = VK_NULL_HANDLE;
+ #if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
+    static bool no_dma_buf_sync_file = false;
+-   if (no_dma_buf_sync_file)
++   if (no_dma_buf_sync_file || !zink_screen_has_sync_files(screen))
+       return sem;
+ 
+    struct dma_buf_export_sync_file export = {
+@@ -2671,7 +2673,7 @@
+ {
+ #if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
+    static bool no_dma_buf_sync_file = false;
+-   if (no_dma_buf_sync_file)
++   if (no_dma_buf_sync_file || !zink_screen_has_sync_files(screen))
+       return sem;
+ 
+    const VkSemaphoreGetFdInfoKHR get_fd_info = {
+@@ -3913,10 +3915,10 @@
+       goto fail;
+    }
+ 
+-   if (!screen->info.rb2_feats.nullDescriptor) {
+-      mesa_loge("Zink requires the nullDescriptor feature of KHR/EXT robustness2.");
+-      goto fail;
+-   }
++   /* Arm's own driver for the Mali-G615 (Vulkan 1.3, reached through Venus) has neither nullDescriptor nor
++    * maintenance5. Empty slots get stand-ins then, see null_textures and no_buffer(). */
++   if (!screen->info.have_KHR_maintenance5 && !screen->info.have_vulkan14)
++      screen->driver_workarounds.missing_a8_unorm = true;
+ 
+    if (zink_set_driver_strings(screen)) {
+       mesa_loge("ZINK: failed to set driver strings\n");
+--- a/src/gallium/drivers/zink/zink_screen.h
++++ b/src/gallium/drivers/zink/zink_screen.h
+@@ -141,6 +141,14 @@
+    return screen->info.vk_layered_driver_props.driverID;
+ }
+ 
++/* Whether the driver's semaphores can be put into a dma-buf as its fences. Those of Venus over vtest only tell their
++ * holder when they are done. */
++static inline bool
++zink_screen_has_sync_files(const struct zink_screen *screen)
++{
++   return screen->info.have_KHR_external_semaphore_fd && zink_driverid(screen) != VK_DRIVER_ID_MESA_VENUS;
++}
++
+ static inline bool
+ zink_driver_is_venus(const struct zink_screen *screen)
+ {
+--- a/src/virtio/vtest/vtest_protocol.h
++++ b/src/virtio/vtest/vtest_protocol.h
+@@ -94,6 +94,13 @@
+ #define VCMD_DRM_SYNC_TRANSFER 37
+ #define VCMD_RESOURCE_EXPORT_FD 38
+ 
++/* VMable: use memory that comes from elsewhere on the same machine (a screen buffer, another program's window).
++ * Request: size, then the dma-buf as an fd. Reply: the resource's id. */
++#define VCMD_RESOURCE_IMPORT_DMABUF 64
++#define VCMD_RESOURCE_IMPORT_DMABUF_SIZE 2
++#define VCMD_RESOURCE_IMPORT_DMABUF_SIZE_LO 0
++#define VCMD_RESOURCE_IMPORT_DMABUF_SIZE_HI 1
++
+ #define VCMD_RES_CREATE_SIZE 10
+ #define VCMD_RES_CREATE_RES_HANDLE 0 /* must be 0 since protocol version 3 */
+ #define VCMD_RES_CREATE_TARGET 1
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -1143,7 +1143,14 @@
+    physical_dev->external_binary_semaphore_handles = 0;
+    physical_dev->external_timeline_semaphore_handles = 0;
+ 
+-   if (physical_dev->instance->renderer->info.has_external_sync) {
++   /* What vtest exports can be waited for with poll(), but the kernel does not
++    * take it for a sync file. Zink knows how to live with that, the common WSI
++    * code does not.
++    */
++   const char *engine =
++      physical_dev->instance->base.vk.app_info.engine_name;
++   if (physical_dev->instance->renderer->info.has_external_sync ||
++       (VN_DEBUG(VTEST) && engine && !strcmp(engine, "mesa zink"))) {
+ #if !DETECT_OS_WINDOWS
+       physical_dev->external_binary_semaphore_handles =
+          VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+--- a/src/virtio/vulkan/vn_renderer_vtest.c
++++ b/src/virtio/vulkan/vn_renderer_vtest.c
+@@ -168,6 +168,33 @@
+ }
+ 
+ static void
++vtest_send_fd(struct vtest *vtest, int fd)
++{
++   char cmsg_buf[CMSG_SPACE(sizeof(int))] = { 0 };
++   char dummy = 0;
++   struct msghdr msg = {
++      .msg_iov = &(struct iovec){ .iov_base = &dummy, .iov_len = 1 },
++      .msg_iovlen = 1,
++      .msg_control = cmsg_buf,
++      .msg_controllen = sizeof(cmsg_buf),
++   };
++   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++   cmsg->cmsg_level = SOL_SOCKET;
++   cmsg->cmsg_type = SCM_RIGHTS;
++   cmsg->cmsg_len = CMSG_LEN(sizeof(int));
++   memcpy(CMSG_DATA(cmsg), &fd, sizeof(fd));
++
++   int ret;
++   do {
++      ret = sendmsg(vtest->sock_fd, &msg, 0);
++   } while (ret < 0 && errno == EINTR);
++   if (ret < 0) {
++      vn_log(vtest->instance, "sendmsg failed: %s", strerror(errno));
++      abort();
++   }
++}
++
++static void
+ vtest_vcmd_create_renderer(struct vtest *vtest, const char *name)
+ {
+    const size_t size = strlen(name) + 1;
+@@ -590,6 +617,22 @@
+    free(sync);
+ }
+ 
++/* Not a sync file, but a file that becomes readable at the same moment. */
++static int
++vtest_sync_export_syncobj(struct vn_renderer *renderer,
++                          struct vn_renderer_sync *sync,
++                          bool sync_file)
++{
++   struct vtest *vtest = (struct vtest *)renderer;
++   const uint64_t val = 1;
++
++   mtx_lock(&vtest->sock_mutex);
++   const int fd = vtest_vcmd_sync_wait(vtest, 0, -1, &sync, &val, 1);
++   mtx_unlock(&vtest->sock_mutex);
++
++   return fd;
++}
++
+ static VkResult
+ vtest_sync_create(struct vn_renderer *renderer,
+                   uint64_t initial_val,
+@@ -744,6 +787,58 @@
+    return VK_SUCCESS;
+ }
+ 
++static VkResult
++vtest_bo_create_from_dma_buf(struct vn_renderer *renderer,
++                             VkDeviceSize size,
++                             int fd,
++                             VkMemoryPropertyFlags flags,
++                             struct vn_renderer_bo **out_bo)
++{
++   struct vtest *vtest = (struct vtest *)renderer;
++   const off_t real_size = lseek(fd, 0, SEEK_END);
++   if (real_size <= 0 || (VkDeviceSize)real_size < size)
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++   const int res_fd = os_dupfd_cloexec(fd);
++   if (res_fd < 0)
++      return VK_ERROR_TOO_MANY_OBJECTS;
++
++   const uint32_t hdr[VTEST_HDR_SIZE] = {
++      [VTEST_CMD_LEN] = VCMD_RESOURCE_IMPORT_DMABUF_SIZE,
++      [VTEST_CMD_ID] = VCMD_RESOURCE_IMPORT_DMABUF,
++   };
++   const uint32_t req[VCMD_RESOURCE_IMPORT_DMABUF_SIZE] = {
++      [VCMD_RESOURCE_IMPORT_DMABUF_SIZE_LO] = (uint32_t)real_size,
++      [VCMD_RESOURCE_IMPORT_DMABUF_SIZE_HI] =
++         (uint32_t)((uint64_t)real_size >> 32),
++   };
++   uint32_t resp[VTEST_HDR_SIZE + 1];
++
++   mtx_lock(&vtest->sock_mutex);
++   vtest_write(vtest, hdr, sizeof(hdr));
++   vtest_write(vtest, req, sizeof(req));
++   vtest_send_fd(vtest, fd);
++   vtest_read(vtest, resp, sizeof(resp));
++   mtx_unlock(&vtest->sock_mutex);
++   assert(resp[VTEST_CMD_ID] == VCMD_RESOURCE_IMPORT_DMABUF);
++
++   const uint32_t res_id = resp[VTEST_CMD_DATA_START];
++   struct vtest_bo *bo = util_sparse_array_get(&vtest->bo_array, res_id);
++   *bo = (struct vtest_bo){
++      .base = {
++         .refcount = VN_REFCOUNT_INIT(1),
++         .res_id = res_id,
++         .mmap_size = real_size,
++      },
++      .res_fd = res_fd,
++      .blob_flags =
++         VCMD_BLOB_FLAG_SHAREABLE | vtest_bo_blob_flags(flags, 0),
++   };
++
++   *out_bo = &bo->base;
++
++   return VK_SUCCESS;
++}
++
+ static void
+ vtest_shmem_destroy_now(struct vn_renderer *renderer,
+                         struct vn_renderer_shmem *_shmem)
+@@ -886,7 +981,7 @@
+    info->pci.vendor_id = VTEST_PCI_VENDOR_ID;
+    info->pci.device_id = VTEST_PCI_DEVICE_ID;
+ 
+-   info->has_dma_buf_import = false;
++   info->has_dma_buf_import = true; /* VMable's server can: VCMD_RESOURCE_IMPORT_DMABUF */
+    info->has_external_sync = false;
+    info->has_timeline_sync = !VN_PERF(NO_TIMELINE_SYNC);
+    info->has_implicit_fencing = false;
+@@ -1032,7 +1127,7 @@
+ 
+    vtest->base.bo_ops.create_from_device_memory =
+       vtest_bo_create_from_device_memory;
+-   vtest->base.bo_ops.create_from_dma_buf = NULL;
++   vtest->base.bo_ops.create_from_dma_buf = vtest_bo_create_from_dma_buf;
+    vtest->base.bo_ops.destroy = vtest_bo_destroy;
+    vtest->base.bo_ops.export_dma_buf = vtest_bo_export_dma_buf;
+    vtest->base.bo_ops.export_sync_file =
+@@ -1044,7 +1139,7 @@
+    vtest->base.sync_ops.create = vtest_sync_create;
+    vtest->base.sync_ops.create_from_syncobj = NULL;
+    vtest->base.sync_ops.destroy = vtest_sync_destroy;
+-   vtest->base.sync_ops.export_syncobj = NULL;
++   vtest->base.sync_ops.export_syncobj = vtest_sync_export_syncobj;
+    vtest->base.sync_ops.reset = vtest_sync_reset;
+    vtest->base.sync_ops.read = vtest_sync_read;
+    vtest->base.sync_ops.write = vtest_sync_write;
+--- a/src/virtio/vulkan/vn_sync.c
++++ b/src/virtio/vulkan/vn_sync.c
+@@ -255,7 +255,8 @@
+    /* the special value -1 for fd is treated like a valid sync file descriptor
+     * referring to an object that has already signaled
+     */
+-   return (fd >= 0 && sync_valid_fd(fd)) || fd == -1;
++   /* over vtest it is another kind of file, see vtest_sync_export_syncobj */
++   return (fd >= 0 && (VN_DEBUG(VTEST) || sync_valid_fd(fd))) || fd == -1;
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+--- a/src/loader/loader.c
++++ b/src/loader/loader.c
+@@ -118,6 +118,13 @@
+        S_ISCHR(fd_stat.st_mode) &&
+        fd_stat.st_rdev == kgsl_stat.st_rdev)
+       return strdup("kgsl");
++
++   /* Neither is Arm's driver. Mesa reaches that GPU with Zink. */
++   struct stat mali_stat;
++   if (S_ISCHR(fd_stat.st_mode) &&
++       stat("/dev/mali0", &mali_stat) == 0 &&
++       fd_stat.st_rdev == mali_stat.st_rdev)
++      return strdup("mali");
+ #endif
+ 
+    drmVersionPtr version = drmGetVersion(fd);
+--- a/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
++++ b/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
+@@ -151,8 +151,11 @@
+       ddev->base.driver_name = strdup("radeonsi");
+    }
+ 
+-   /* powervr has no Gallium driver and relies on Zink */
+-   if (strcmp(ddev->base.driver_name, "powervr") == 0) {
++   /* powervr has no Gallium driver and relies on Zink; so does Arm's
++    * driver for Android ("mali", see loader_get_kernel_driver_name())
++    */
++   if (strcmp(ddev->base.driver_name, "powervr") == 0 ||
++       strcmp(ddev->base.driver_name, "mali") == 0) {
+       FREE(ddev->base.driver_name);
+       ddev->base.driver_name = strdup("zink");
+    }

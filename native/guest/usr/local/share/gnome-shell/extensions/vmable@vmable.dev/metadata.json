@@ -1,0 +1,6 @@
+{
+  "uuid": "vmable@vmable.dev",
+  "name": "VMable",
+  "description": "Android's on-screen keyboard for Ubuntu's text fields, and three fingers as on a MacBook",
+  "shell-version": ["51"]
+}

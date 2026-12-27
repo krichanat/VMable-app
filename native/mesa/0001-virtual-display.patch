@@ -1,0 +1,197 @@
+Subject: [PATCH] Pair a display-only device with KGSL, and share buffers by default
+
+VMable runs Ubuntu's compositor on a virtual KMS device ("vmable") whose
+buffers belong to Android's compositor, and renders on Qualcomm's KGSL:
+
+- loader/pipe-loader/kmsro: let KGSL stand in as the render node that goes
+  with a display-only device (it answers no DRM ioctl, so ask the loader for
+  the driver name instead of drmGetVersion).
+- freedreno: dma-buf import/export on by default.
+- egl: freedreno unless zink is asked for; list KGSL once, as the DRM render
+  node when there is one, so compositors can name it to their clients.
+- egl/gbm: do not redraw a buffer Android is still showing.
+
+Generated-by: LLM
+---
+diff --git a/src/egl/drivers/dri2/platform_drm.c b/src/egl/drivers/dri2/platform_drm.c
+index a62366f..634a27f 100644
+--- a/src/egl/drivers/dri2/platform_drm.c
++++ b/src/egl/drivers/dri2/platform_drm.c
+@@ -248,6 +248,28 @@ destroy_oldest_unused_bo(struct dri2_egl_surface *dri2_surf)
+    dri2_surf->excess_bo_frames = 0;
+ }
+ 
++/* VMable's virtual display hands buffers to Android's compositor, which can go
++ * on reading one for a while after KMS says the flip away from it is done.
++ * Its driver-private ioctl tells whether that is still the case.
++ */
++struct drm_vmable_busy {
++   uint32_t handle;
++   uint32_t busy;
++};
++#define DRM_IOCTL_VMABLE_BUSY DRM_IOWR(DRM_COMMAND_BASE, struct drm_vmable_busy)
++
++static bool
++bo_is_on_screen(struct dri2_egl_display *dri2_dpy, struct gbm_bo *bo)
++{
++   if (!bo || !dri2_dpy->screen_tells_busy)
++      return false;
++
++   struct drm_vmable_busy arg = {.handle = gbm_bo_get_handle(bo).u32};
++
++   return drmIoctl(gbm_device_get_fd(&dri2_dpy->gbm_dri->base),
++                   DRM_IOCTL_VMABLE_BUSY, &arg) == 0 && arg.busy;
++}
++
+ static int
+ get_back_bo(struct dri2_egl_surface *dri2_surf)
+ {
+@@ -256,7 +278,10 @@ get_back_bo(struct dri2_egl_surface *dri2_surf)
+    struct gbm_dri_surface *surf = dri2_surf->gbm_surf;
+    int min_age = 0;
+ 
+-   if (dri2_surf->back == NULL) {
++   /* The second pass is for when the screen still holds every free buffer:
++    * showing a frame that is being redrawn beats showing none.
++    */
++   for (int pass = 0; pass < 2 && dri2_surf->back == NULL; pass++) {
+       for (unsigned i = 0; i < ARRAY_SIZE(dri2_surf->color_buffers); i++) {
+          struct dri2_egl_buffer *buffer = &dri2_surf->color_buffers[i];
+ 
+@@ -264,6 +289,9 @@ get_back_bo(struct dri2_egl_surface *dri2_surf)
+              dri2_surf->current == buffer)
+             continue;
+ 
++         if (pass == 0 && bo_is_on_screen(dri2_dpy, buffer->bo))
++            continue;
++
+          if (buffer->bo &&
+              (!min_age || buffer->age < min_age))
+             min_age = buffer->age;
+@@ -273,6 +301,9 @@ get_back_bo(struct dri2_egl_surface *dri2_surf)
+             dri2_surf->back = buffer;
+       }
+ 
++      if (dri2_surf->back == NULL)
++         continue;
++
+       if (min_age && min_age < dri2_surf->back->age) {
+          if (++dri2_surf->excess_bo_frames == 1000)
+             destroy_oldest_unused_bo(dri2_surf);
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index 6347a6d..d35fb49 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -699,7 +699,7 @@ eglInitialize(EGLDisplay dpy, EGLint *major, EGLint *minor)
+       if (!env && kgsl_backend &&
+           setenv("MESA_LOADER_DRIVER_OVERRIDE", "kgsl", 0) == 0)
+          env = os_get_option("MESA_LOADER_DRIVER_OVERRIDE");
+-      disp->Options.Zink = !kgsl_backend && (!env || !strcmp(env, "zink"));
++      disp->Options.Zink = !kgsl_backend && env && !strcmp(env, "zink");
+       disp->Options.Kgsl = kgsl_backend || (env && !strcmp(env, "kgsl"));
+ 
+       const char *gallium_hud_env = os_get_option("GALLIUM_HUD");
+diff --git a/src/egl/main/egldevice.c b/src/egl/main/egldevice.c
+index b1e09f8..ddb1be5 100644
+--- a/src/egl/main/egldevice.c
++++ b/src/egl/main/egldevice.c
+@@ -223,6 +223,18 @@ _eglAddKGSLDevice(void)
+       if (_eglDeviceSupports(dev, _EGL_DEVICE_KGSL) &&
+           dev->kgsl_rdev == st.st_rdev)
+          return 1;
++
++#ifdef HAVE_LIBDRM
++      /* KGSL already listed as a render node: keep that one, compositors
++       * need its path to name the GPU to their clients.
++       */
++      struct stat node_st;
++      if (_eglDeviceSupports(dev, _EGL_DEVICE_DRM) &&
++          (dev->device->available_nodes & (1 << DRM_NODE_RENDER)) &&
++          stat(dev->device->nodes[DRM_NODE_RENDER], &node_st) == 0 &&
++          node_st.st_rdev == st.st_rdev)
++         return 1;
++#endif
+    }
+ 
+    dev->Next = calloc(1, sizeof(struct _egl_device));
+diff --git a/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c b/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
+index 075e502..89b8ab8 100644
+--- a/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
++++ b/src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c
+@@ -378,6 +378,7 @@ pipe_loader_get_compatible_render_capable_device_fds(int kms_only_fd, unsigned i
+ #endif
+ #if defined GALLIUM_FREEDRENO
+       "msm",
++      "kgsl",
+ #endif
+ #if defined GALLIUM_LIMA
+       "lima",
+diff --git a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
+index 0bbf0ac..bb4de20 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c
+@@ -102,7 +102,7 @@ fd_kgsl_dmabuf_enabled(void)
+     * selection before the screen is created; enabling it from the VA bridge
+     * would be too late for ANGLE's GBM allocations. */
+    const char *backend = getenv("TERMUX_VA_GPU_BACKEND");
+-   return debug_get_bool_option("FD_KGSL_ENABLE_DMABUF", false) ||
++   return debug_get_bool_option("FD_KGSL_ENABLE_DMABUF", true) ||
+           debug_get_bool_option("XWAYLAND_FORCE_KGSL_SURFACELESS", false) ||
+           (backend && strcmp(backend, "kgsl") == 0);
+ }
+diff --git a/src/gallium/winsys/kmsro/drm/kmsro_drm_winsys.c b/src/gallium/winsys/kmsro/drm/kmsro_drm_winsys.c
+index 2ead5db..8177fd6 100644
+--- a/src/gallium/winsys/kmsro/drm/kmsro_drm_winsys.c
++++ b/src/gallium/winsys/kmsro/drm/kmsro_drm_winsys.c
+@@ -97,7 +97,8 @@ struct pipe_screen *kmsro_drm_screen_create(int kms_fd,
+          ro->create_for_resource = renderonly_create_kms_dumb_buffer_for_resource;
+          screen = etna_drm_screen_create_renderonly(ro->gpu_fd, ro, config);
+ #endif
+-      } else if (strcmp(render_dev_name, "msm") == 0) {
++      } else if (strcmp(render_dev_name, "msm") == 0 ||
++                 strcmp(render_dev_name, "kgsl") == 0) {
+ #if defined(GALLIUM_FREEDRENO)
+          ro->create_for_resource = renderonly_create_kms_dumb_buffer_for_resource;
+          screen = fd_drm_screen_create_renderonly(ro->gpu_fd, ro, config);
+diff --git a/src/loader/loader.c b/src/loader/loader.c
+index a58c515..619a587 100644
+--- a/src/loader/loader.c
++++ b/src/loader/loader.c
+@@ -272,15 +272,18 @@ loader_open_render_node_platform_devices(const char * const drivers[],
+ 
+       if ((device->available_nodes & (1 << DRM_NODE_RENDER)) &&
+           (device->bustype == DRM_BUS_PLATFORM)) {
+-         drmVersionPtr version;
++         char *driver_name;
+          bool found = false;
+ 
+          fd = loader_open_device(device->nodes[DRM_NODE_RENDER]);
+          if (fd < 0)
+             continue;
+ 
+-         version = drmGetVersion(fd);
+-         if (!version) {
++         /* Not drmGetVersion(): KGSL can stand in as a render node, and it
++          * answers no DRM ioctl.
++          */
++         driver_name = loader_get_kernel_driver_name(fd);
++         if (!driver_name) {
+             close(fd);
+             continue;
+          }
+@@ -288,13 +291,13 @@ loader_open_render_node_platform_devices(const char * const drivers[],
+          for (j = 0; j < n_drivers; j++) {
+             /* Always try to open the render device with Zink if requested */
+             if (strcmp("zink", drivers[j]) == 0 ||
+-                strcmp(version->name, drivers[j]) == 0) {
++                strcmp(driver_name, drivers[j]) == 0) {
+                found = true;
+                break;
+             }
+          }
+ 
+-         drmFreeVersion(version);
++         free(driver_name);
+ 
+          if (found)
+             result[(*n_devices)++] = fd;

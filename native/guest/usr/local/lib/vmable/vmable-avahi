@@ -1,0 +1,5 @@
+#!/bin/sh
+# Ubuntu's search for printers, computers and the like in the local network. D-Bus starts it when a program looks for them, and
+# the app ends it when the screen goes off or the network changes (linux/Discovery.kt).
+mkdir -p /run/avahi-daemon && chmod 755 /run/avahi-daemon && rm -f /run/avahi-daemon/pid
+LD_PRELOAD=/usr/local/lib/vmable/avahi-fixes.so exec avahi-daemon --no-chroot --no-drop-root --no-rlimits

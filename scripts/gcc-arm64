@@ -1,0 +1,5 @@
+#!/bin/bash
+# C compiler for programs that run in the native Ubuntu (arm64 glibc), see native/aarch64-glibc.ini
+R="$(cd "$(dirname "$0")/.." && pwd)"
+BIN=$(ls -d "$("$(dirname "$(readlink -f "$0")")/sdk")"/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/bin | sort -V | tail -1)
+exec "$BIN/clang" --target=aarch64-linux-gnu --sysroot="$R/vm/native/sysroot" --gcc-toolchain="$R/vm/native/sysroot/usr" -fuse-ld=lld -rtlib=libgcc -Wno-unused-command-line-argument "$@"

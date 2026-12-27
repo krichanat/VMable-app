@@ -1,0 +1,125 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index fa492a8..80b1c8d 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -4222,6 +4222,8 @@ void
+ tu_cmd_render(struct tu_cmd_buffer *cmd_buffer,
+               const VkOffset2D *fdm_offsets)
+ {
++   cmd_buffer->state.has_rendering = true;
++
+    if (cmd_buffer->state.rp.has_tess)
+       tu6_lazy_emit_tessfactor_addr<CHIP>(cmd_buffer);
+ 
+@@ -6531,6 +6533,9 @@ tu_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+    for (uint32_t i = 0; i < commandBufferCount; i++) {
+       VK_FROM_HANDLE(tu_cmd_buffer, secondary, pCmdBuffers[i]);
+ 
++      cmd->state.has_dispatch |= secondary->state.has_dispatch;
++      cmd->state.has_rendering |= secondary->state.has_rendering;
++
+ #ifdef HAVE_PERFETTO
+       /* Propagate viewport/scissor state so that we can emit the correct
+        * state for Perfetto's binInfo. Avoid setting dirty flags to prevent
+@@ -10125,6 +10130,8 @@ tu_dispatch(struct tu_cmd_buffer *cmd,
+        (info->blocks[0] == 0 || info->blocks[1] == 0 || info->blocks[2] == 0))
+       return;
+ 
++   cmd->state.has_dispatch = true;
++
+    struct tu_cs *cs = &cmd->cs;
+    struct tu_shader *shader = cmd->state.shaders[MESA_SHADER_COMPUTE];
+ 
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index c38e3c0..8046480 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -679,6 +679,7 @@ struct tu_cmd_state
+    uint32_t total_dispatches;
+ 
+    unsigned tile_render_pass_count;
++   bool has_dispatch, has_rendering;
+    bool renderpass_cb_disabled;
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 1acff42..51ef9ab 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -91,6 +91,30 @@ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+ 
+    queue->msm_queue_id = req.drawctxt_id;
+ 
++   /* KGSL raises the clock by how busy the GPU was, which work that comes in
++    * short bits never makes it: that ran at a quarter of the speed it has with
++    * Qualcomm's driver, which asks for the clock. So do we, but only for
++    * submissions that compute and draw nothing (KGSL_CMDBATCH_PWR_CONSTRAINT);
++    * the kernel drops it soon after the last one. It may say no.
++    */
++   struct kgsl_device_constraint_pwrlevel level = {
++      .level = KGSL_CONSTRAINT_PWR_MAX,
++   };
++   struct kgsl_device_constraint constraint = {
++      .type = KGSL_CONSTRAINT_PWRLEVEL,
++      .context_id = queue->msm_queue_id,
++      .data = &level,
++      .size = sizeof(level),
++   };
++   struct kgsl_device_getproperty prop = {
++      .type = KGSL_PROP_PWR_CONSTRAINT,
++      .value = &constraint,
++      .sizebytes = sizeof(constraint),
++   };
++   queue->can_ask_for_speed =
++      !debug_get_bool_option("TU_KGSL_SAVE_POWER", false) &&
++      safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_SETPROPERTY, &prop) == 0;
++
+    return 0;
+ }
+ 
+@@ -1874,6 +1898,9 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+          .context_id = queue->msm_queue_id,
+       };
+ 
++      if (queue->can_ask_for_speed && queue->compute_only)
++         req.flags |= KGSL_CMDBATCH_PWR_CONSTRAINT;
++
+       if (profiling_buffer) {
+          req.flags |= KGSL_CMDBATCH_PROFILING;
+          req.objlist = reinterpret_cast<uintptr_t>(&profile_obj);
+diff --git a/src/freedreno/vulkan/tu_queue.cc b/src/freedreno/vulkan/tu_queue.cc
+index 225ef8b..320045e 100644
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -477,6 +477,15 @@ queue_submit(struct vk_queue *_queue, struct vk_queue_submit *vk_submit)
+          device, cmd_buffers, cmdbuf_count, &u_trace_submission_data);
+    }
+ 
++   {
++      bool dispatch = false, rendering = false;
++      for (uint32_t i = 0; i < cmdbuf_count; i++) {
++         dispatch |= cmd_buffers[i]->state.has_dispatch;
++         rendering |= cmd_buffers[i]->state.has_rendering;
++      }
++      queue->compute_only = dispatch && !rendering;
++   }
++
+    for (uint32_t i = 0; i < cmdbuf_count; i++) {
+       struct tu_cmd_buffer *cmd_buffer = cmd_buffers[i];
+       struct tu_cs *cs = &cmd_buffer->cs;
+diff --git a/src/freedreno/vulkan/tu_queue.h b/src/freedreno/vulkan/tu_queue.h
+index 48f2ea9..b9c1476 100644
+--- a/src/freedreno/vulkan/tu_queue.h
++++ b/src/freedreno/vulkan/tu_queue.h
+@@ -35,6 +35,11 @@ struct tu_queue
+ 
+    unsigned render_pass_idx;
+ 
++   /* Guarded by the device's submit_mutex: what is submitted now only computes. */
++   bool compute_only;
++   /* KGSL took our wish for its highest clock, for the submissions that ask for it. */
++   bool can_ask_for_speed;
++
+    int fence;           /* timestamp/fence of the last queue submission */
+ };
+ VK_DEFINE_HANDLE_CASTS(tu_queue, vk.base, VkQueue, VK_OBJECT_TYPE_QUEUE)

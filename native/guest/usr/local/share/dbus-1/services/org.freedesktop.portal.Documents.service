@@ -1,0 +1,4 @@
+# Files for Flatpak's programs without FUSE (native/documents). In the place of Ubuntu's, which is in /usr/share.
+[D-BUS Service]
+Name=org.freedesktop.portal.Documents
+Exec=/usr/local/lib/vmable/vmable-documents

@@ -1,0 +1,110 @@
+#!/bin/bash
+# Describe the app's virtual devices in /sys and /run the way a kernel, udev and logind would.
+# They are ordinary files here (vmrun maps only a few real ones), so any program can read them.
+#   vmable-devices BRIGHTNESS CPU GPU      0..1000, how bright the screen is now; what the chips are called
+set -u
+uid=$(id -u)
+D=/sys/devices/platform
+
+put() { # file, lines...
+    local f=$1; shift
+    printf '%s\n' "$@" >"$f"
+}
+# device class name [uevent lines...]: one entry of /sys/class, whose directory is $D/$1
+device() {
+    local dir=$D/$1 class=$2 name=${1##*/} up; shift 2
+    up=${dir#/sys/}; up=${up//[^\/]/}; up=${up//\//..\/}..      # from $dir back to /sys
+    mkdir -p "$dir" "/sys/class/$class"
+    put "$dir/uevent" "$@"
+    ln -sfn "$up/class/$class" "$dir/subsystem"
+    ln -sfn "../../${dir#/sys/}" "/sys/class/$class/$name"
+}
+# node path major minor: the device number of an entry made with device()
+node() {
+    put "$D/$1/dev" "$2:$3"
+    ln -sfn "../../devices/platform/$1" "/sys/dev/char/$2:$3"
+}
+platform() { # name: a device on the platform bus
+    mkdir -p $D/$1 /sys/bus/platform/devices
+    put $D/$1/uevent DRIVER=$1 MODALIAS=platform:$1
+    ln -sfn ../../../bus/platform $D/$1/subsystem
+    ln -sfn ../../../devices/platform/$1 /sys/bus/platform/devices/$1
+}
+udev() { # id, lines...: udev's own notes about a device
+    local id=$1; shift
+    put "/run/udev/data/$id" I:1 "$@" V:1
+}
+
+mkdir -p /sys/dev/char /sys/dev/block /sys/bus /sys/class/{drm,input,backlight,power_supply,net,bluetooth,rfkill} \
+    /run/udev/{data,tags/seat} /run/systemd/{sessions,seats,users} /dev/dri /dev/input
+
+# The screen: card1, served by the app.  The GPU: the device's own driver under a name Mesa looks for.
+platform vmable-kms
+device vmable-kms/drm/card1 drm MAJOR=226 MINOR=1 DEVNAME=dri/card1 DEVTYPE=drm_minor
+node vmable-kms/drm/card1 226 1
+ln -sfn ../../../vmable-kms $D/vmable-kms/drm/card1/device
+udev c226:1 E:ID_PATH=platform-vmable-kms E:ID_FOR_SEAT=drm-platform-vmable-kms G:seat Q:seat
+: >/run/udev/tags/seat/c226:1
+
+chip=/dev/kgsl-3d0; [ -e $chip ] || chip=/dev/mali0           # Qualcomm's, or Arm's
+gpu=$(stat -Lc '%Hr %Lr' $chip)
+platform vmable-gpu
+device vmable-gpu/drm/renderD0 drm MAJOR=${gpu% *} MINOR=${gpu#* } DEVNAME=dri/renderD0 DEVTYPE=drm_minor
+node vmable-gpu/drm/renderD0 $gpu
+ln -sfn ../../../vmable-gpu $D/vmable-gpu/drm/renderD0/device
+udev c${gpu/ /:} E:ID_PATH=platform-vmable-gpu
+ln -sfn $chip /dev/dri/renderD0
+
+# Names. Programs look a graphics card up in the list of PCI devices, where Adrenos are missing; Resources reads this one first.
+# Settings asks OpenGL, and gets Mesa's short name ("FD750"); other programs keep that, some take a real Adreno for Android's driver.
+if [ -n "${3:-}" ]; then
+    n=${3//[^0-9]/}
+    put $D/vmable-kms/uevent DRIVER=vmable-kms MODALIAS=platform:vmable-kms PCI_ID=5143:0${n:0:3}
+    mkdir -p /run/host/usr/share/hwdata /opt/vmable/mesa/share/drirc.d
+    printf '5143  Qualcomm\n\t0%s  %s\n' "${n:0:3}" "$3" >/run/host/usr/share/hwdata/pci.ids
+    put /opt/vmable/mesa/share/drirc.d/00-vmable.conf '<driconf><device><application name="Settings" executable="gnome-control-center-print-renderer">' \
+        "<option name=\"force_gl_renderer\" value=\"Qualcomm $3\"/></application></device></driconf>"
+fi
+# The kernel's own list has no name for the whole processor. vmrun gives programs this one.
+if [ -n "${2:-}" ]; then
+    mkdir -p /.vmable/proc
+    rm -f /.vmable/proc/cpuinfo
+    sed "s/^processor.*/&\nmodel name\t: $2/" /proc/cpuinfo >/.vmable/proc/cpuinfo.new && mv /.vmable/proc/cpuinfo.new /.vmable/proc/cpuinfo
+fi
+
+device vmable-kms/backlight/vmable backlight
+put $D/vmable-kms/backlight/vmable/type firmware
+put $D/vmable-kms/backlight/vmable/max_brightness 1000
+put $D/vmable-kms/backlight/vmable/brightness "${1:-500}"
+put $D/vmable-kms/backlight/vmable/actual_brightness "${1:-500}"
+udev +backlight:vmable
+
+# Input: the order of enum vk_input in vmable-kms.h.
+platform vmable-input
+n=0
+input() { # name, udev properties...
+    local dir=vmable-input/input/input$n name=$1; shift
+    device $dir input PRODUCT=6/564d/$((n + 1))/1 "NAME=\"$name\""
+    put $D/$dir/name "$name"
+    mkdir -p $D/$dir/id
+    put $D/$dir/id/bustype 0006; put $D/$dir/id/vendor 564d; put $D/$dir/id/product 000$((n + 1)); put $D/$dir/id/version 0001
+    device $dir/event$n input MAJOR=13 MINOR=$((64 + n)) DEVNAME=input/event$n
+    node $dir/event$n 13 $((64 + n))
+    ln -sfn ../../input$n $D/$dir/event$n/device
+    udev c13:$((64 + n)) E:ID_INPUT=1 "${@/#/E:}"
+    udev +input:input$n E:ID_INPUT=1 "${@/#/E:}"
+    n=$((n + 1))
+}
+input "VMable Keyboard" ID_INPUT_KEY=1 ID_INPUT_KEYBOARD=1
+input "VMable Mouse" ID_INPUT_MOUSE=1
+input "VMable Touch Screen" ID_INPUT_TOUCHSCREEN=1 ID_INPUT_TOUCHSCREEN_INTEGRATION=internal
+input "VMable Pointer" ID_INPUT_MOUSE=1
+input "VMable Tablet Mode" ID_INPUT_SWITCH=1
+input "VMable Touchpad" ID_INPUT_TOUCHPAD=1 ID_INPUT_TOUCHPAD_INTEGRATION=external
+
+# logind's state, which programs read without asking it. The app answers for logind itself.
+put /run/systemd/sessions/1 "UID=$uid" USER=ubuntu ACTIVE=1 IS_DISPLAY=1 STATE=active REMOTE=0 TYPE=wayland \
+    ORIGINAL_TYPE=wayland CLASS=user SCOPE=session-1.scope SERVICE=gdm-password DESKTOP=ubuntu SEAT=seat0 TTY=tty1 VTNR=1 "LEADER=$PPID"
+put /run/systemd/seats/seat0 IS_SEAT0=1 CAN_MULTI_SESSION=0 CAN_TTY=0 CAN_GRAPHICAL=1 ACTIVE=1 "ACTIVE_UID=$uid" SESSIONS=1 "UIDS=$uid"
+put /run/systemd/users/$uid NAME=ubuntu STATE=active STOPPING=no "RUNTIME=/run/user/$uid" DISPLAY=1 SESSIONS=1 ACTIVE_SESSIONS=1 \
+    ONLINE_SESSIONS=1 SEATS=seat0 ACTIVE_SEATS=seat0 ONLINE_SEATS=seat0

@@ -1,0 +1,1 @@
+APT::Sandbox::User "root";      // an app cannot become the user _apt

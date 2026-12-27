@@ -1,0 +1,1 @@
+-keep class com.vmable.dev.engine.NativeBridge { *; }

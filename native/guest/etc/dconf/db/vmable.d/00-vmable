@@ -1,0 +1,13 @@
+# All this is only until the user changes it.
+
+# Ubuntu's own list for the dock is mostly snaps, which cannot run here. Programs that are not installed do not show.
+[org/gnome/shell]
+favorite-apps=['google-chrome.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Software.desktop', 'org.gnome.Ptyxis.desktop', 'wps-office-prometheus.desktop', 'com.obsproject.Studio.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Resources.desktop', 'org.gnome.Settings.desktop']
+
+# Flatpaks are the user's own, as those that VMable installs: one place for the large parts that they share.
+[org/gnome/software]
+install-bundles-system-wide=false
+
+# Two fingers on the touchpad: what felt right on the OPPO Pad 3 Pro's keyboard. native/kms/scroll-speed.c does it.
+[org/gnome/desktop/peripherals/touchpad]
+scroll-speed=0.1

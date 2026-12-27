@@ -1,0 +1,409 @@
+#!/usr/bin/python3 -I
+"""How Ubuntu looks: pointers, icons and GNOME extensions that the app offers on its "Customize" page (linux/Looks.kt).
+
+Each comes from the people who make it, in its newest version: themes from their project on GitHub, extensions from
+extensions.gnome.org in the version for this GNOME. The app follows the lines that start with "@".
+
+  vmable-look                      what is here:   @here bibata-ice v2.0.7   @using pointer bibata-ice   @on dash-to-dock@…   @later ID
+  vmable-look get ID...            installs, and puts in use:   @item ID   @progress 42   @done ID, or @failed ID why
+  vmable-look use ID               a theme that is here; "pointer" or "icons" alone: Ubuntu's own again
+  vmable-look on|off UUID          an extension that is here
+  vmable-look remove ID            deletes it; if it was in use, Ubuntu's own comes back
+  vmable-look update               the newest version of all that is here:   @updated ID version   @later ID (when Ubuntu starts next)
+"""
+import functools, hashlib, json, os, shutil, socket, subprocess, sys, tarfile, tempfile, urllib.parse, urllib.request, zipfile
+from pathlib import Path
+
+if os.environ.get("VMABLE_ROOT") == "1":            # as the user: all of this is in their home
+    os.execve(sys.argv[0], sys.argv, {**os.environ, "VMABLE_ROOT": "0", "HOME": "/home/ubuntu", "USER": "ubuntu", "LOGNAME": "ubuntu"})
+
+HOME = Path(os.environ["HOME"])
+DATA = HOME / ".local/share"
+ICONS, EXTENSIONS, NOTES = DATA / "icons", DATA / "gnome-shell/extensions", DATA / "vmable/looks"
+SITE = "https://extensions.gnome.org"
+OWN = NOTES / "own-icons"                                               # which of Ubuntu's own icons were in use before
+KEYS = {"pointer": "cursor-theme", "icons": "icon-theme"}
+
+
+class Theme:
+    """[names]: its folders in ~/.local/share/icons. The first is the one to use, or the one that ends in "dark" while GNOME is dark.
+    [shared]: more folders, which those link to. [file]: what to take from the newest release. Without it the project's own files are the theme, or its [installer] makes it."""
+    def __init__(self, kind, project, *names, shared=(), file=None, inside="", installer=None):
+        self.kind, self.project, self.names, self.shared, self.file, self.inside, self.installer = kind, project, names, shared, file, inside, installer
+
+
+THEMES = {
+    "bibata-ice": Theme("pointer", "ful1e5/Bibata_Cursor", "Bibata-Modern-Ice", file="Bibata-Modern-Ice.tar.xz"),
+    "bibata-classic": Theme("pointer", "ful1e5/Bibata_Cursor", "Bibata-Modern-Classic", file="Bibata-Modern-Classic.tar.xz"),
+    "bibata-amber": Theme("pointer", "ful1e5/Bibata_Cursor", "Bibata-Modern-Amber", file="Bibata-Modern-Amber.tar.xz"),
+    "macos": Theme("pointer", "ful1e5/apple_cursor", "macOS", "macOS-White", file="macOS.tar.xz"),
+    "whitesur-pointer": Theme("pointer", "vinceliuice/WhiteSur-cursors", "WhiteSur-cursors", inside="dist"),
+    "fuchsia": Theme("pointer", "ful1e5/fuchsia-cursor", "Fuchsia", file="Fuchsia.tar.xz"),
+    "breezex": Theme("pointer", "ful1e5/BreezeX_Cursor", "BreezeX-Dark", file="BreezeX-Dark.tar.xz"),
+    "phinger": Theme("pointer", "phisch/phinger-cursors", "phinger-cursors-light", "phinger-cursors-dark", file="phinger-cursors-variants.tar.bz2"),
+    "catppuccin": Theme("pointer", "catppuccin/cursors", "catppuccin-mocha-mauve-cursors", file="catppuccin-mocha-mauve-cursors.zip"),
+    "colloid": Theme("icons", "vinceliuice/Colloid-icon-theme", "Colloid", "Colloid-Light", "Colloid-Dark", installer=["-d"]),
+    "papirus": Theme("icons", "PapirusDevelopmentTeam/papirus-icon-theme", "Papirus", "Papirus-Light", "Papirus-Dark"),
+    "whitesur": Theme("icons", "vinceliuice/WhiteSur-icon-theme", "WhiteSur", "WhiteSur-light", "WhiteSur-dark", installer=["-d"]),
+    "mactahoe": Theme("icons", "vinceliuice/MacTahoe-icon-theme", "MacTahoe", "MacTahoe-light", "MacTahoe-dark", installer=["-d"]),
+    "fluent": Theme("icons", "vinceliuice/Fluent-icon-theme", "Fluent", "Fluent-light", "Fluent-dark", installer=["-d"],
+                    shared=(".Fluent-base", ".Fluent-light-base", ".Fluent-dark-base")),
+}
+
+
+FAULTS = (OSError, ValueError, KeyError, StopIteration, subprocess.CalledProcessError, tarfile.TarError)
+
+
+def say(*words):
+    print("@" + " ".join(str(w) for w in words), flush=True)
+
+
+# ---- GNOME's settings: over the desktop's own bus while it runs, so that it changes at once; else over one just for this
+
+BUS = f"/run/user/{os.getuid()}/bus" if "VMABLE_LOOK_BUS" not in os.environ else os.environ["VMABLE_LOOK_BUS"]
+
+
+def desktop_runs():
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(2)
+            s.connect(BUS)
+        return True
+    except OSError:
+        return False
+
+
+def settings(schema):
+    global Gio, GLib
+    os.environ.setdefault("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")        # Ubuntu's defaults differ from GNOME's
+    import gi
+    from gi.repository import Gio, GLib
+    return Gio.Settings.new(schema)
+
+
+def look(): return settings("org.gnome.desktop.interface")
+def shell(): return settings("org.gnome.shell")
+
+
+# ---- downloads
+
+def ask(url, accept=None):
+    r = urllib.request.Request(url, headers={"User-Agent": "VMable", **({"Accept": accept} if accept else {})})
+    return urllib.request.urlopen(r, timeout=30)
+
+
+def download(url, to, size=None, digest=None):
+    """The first nine tenths of an item's progress. Not every server says how much there will be."""
+    seen, last, sha = 0, -1, hashlib.sha256()
+    with ask(url) as r, open(to, "wb") as f:
+        size = size or int(r.headers.get("Content-Length") or 0)
+        while part := r.read(1 << 18):
+            f.write(part)
+            sha.update(part)
+            seen += len(part)
+            if size and (now := min(seen, size) * 90 // size) != last:
+                say("progress", last := now)
+    if digest and digest != "sha256:" + sha.hexdigest():
+        raise ValueError("the download is damaged")
+
+
+@functools.cache                                        # GitHub answers 60 questions an hour
+def release_of(project):
+    """Its newest release, or if it makes none, its last change."""
+    api = f"https://api.github.com/repos/{project}"
+    try:
+        with ask(api + "/releases/latest") as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+    with ask(api + "/commits/HEAD", "application/vnd.github.sha") as r:
+        return {"tag_name": r.read().decode().strip()[:12]}
+
+
+def newest(t):
+    """Version, address, size and checksum."""
+    release = release_of(t.project)
+    version = release["tag_name"]
+    if not t.file:
+        return version, f"https://codeload.github.com/{t.project}/tar.gz/{urllib.parse.quote(version)}", None, None
+    a = next(a for a in release["assets"] if a["name"] == t.file)
+    return version, a["browser_download_url"], a["size"], a.get("digest")
+
+
+def unpack(archive, to, only=None):
+    """[only]: folders of that name at the top of the project. Nothing gets out of [to]: Python's "data" filter sees to it."""
+    if zipfile.is_zipfile(archive):
+        subprocess.run(["unzip", "-qo", str(archive), "-d", str(to)], check=True, stdin=subprocess.DEVNULL)      # as GNOME does; Python's own loses links
+        return
+    with tarfile.open(archive) as t:
+        t.extractall(to, filter=lambda m, path: tarfile.data_filter(m, path) if not only or m.name.split("/")[1:2] and m.name.split("/")[1] in only else None)
+
+
+# ---- themes
+
+def folders(id): return [ICONS / n for n in (*THEMES[id].names, *THEMES[id].shared)]
+def here(id): return (folders(id)[0] / "index.theme").is_file()
+
+
+def version_of(id):
+    try:
+        return (NOTES / id).read_text().strip()
+    except OSError:
+        return ""
+
+
+def swap(new, old):
+    """A folder in place of another, never half of it."""
+    aside = old.with_name(f".{old.name}.old")
+    shutil.rmtree(aside, ignore_errors=True)
+    if old.exists():
+        old.rename(aside)
+    new.rename(old)
+    shutil.rmtree(aside, ignore_errors=True)
+
+
+def get_theme(id, found=None):
+    t = THEMES[id]
+    version, url, size, digest = found or newest(t)
+    ICONS.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".vmable-", dir=DATA) as tmp:
+        tmp = Path(tmp)
+        download(url, tmp / "archive", size, digest)
+        (files := tmp / "files").mkdir()
+        unpack(tmp / "archive", files, None if t.file or t.installer or t.inside else t.names)
+        top = files if t.file else next(files.iterdir())
+        if t.installer:                                                 # the project's own way
+            (made := tmp / "made").mkdir()
+            p = subprocess.run(["bash", str(top / "install.sh"), *t.installer, str(made)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               stdin=subprocess.DEVNULL, env={**os.environ, "HOME": str(tmp)})
+            print(p.stdout[-4000:])
+            p.check_returncode()
+            top = made
+        elif t.inside:
+            (top / t.inside).rename(files / t.names[0])
+            top = files
+        for name in t.names:
+            if not (top / name / "index.theme").is_file():
+                raise ValueError(f"{name} is not in {t.project} {version}")
+        say("progress", 95)
+        if t.kind == "icons" and not t.installer:
+            for name in t.names:
+                subprocess.run(["gtk-update-icon-cache", "-q", str(top / name)], check=False)
+        for name in (*t.shared, *t.names):
+            swap(top / name, ICONS / name)
+    NOTES.mkdir(parents=True, exist_ok=True)
+    (NOTES / id).write_text(version + "\n")
+    return version
+
+
+def use(id):
+    t, s = THEMES[id], look()
+    names = list(t.names)
+    if t.kind == "icons" and s.get_string("color-scheme") == "prefer-dark":
+        names.sort(key=lambda n: not n.lower().endswith("dark"))
+    if t.kind == "icons" and own(before := s.get_string(KEYS["icons"])) and s.get_user_value(KEYS["icons"]):
+        NOTES.mkdir(parents=True, exist_ok=True)
+        OWN.write_text(before)
+    s.set_string(KEYS[t.kind], names[0])
+    Gio.Settings.sync()
+
+
+def own(icons):
+    """Ubuntu's own: one theme for each colour, and for dark windows. Ubuntu's Settings choose among them."""
+    return icons.split("-")[0] == "Yaru"
+
+
+def plain(kind):
+    s = look()
+    if kind != "icons" or not OWN.is_file():
+        s.reset(KEYS[kind])
+    elif not own(s.get_string(KEYS[kind])):
+        s.set_string(KEYS[kind], OWN.read_text())
+    Gio.Settings.sync()
+
+
+def using(kind):
+    now = look().get_string(KEYS[kind])
+    return next((id for id, t in THEMES.items() if t.kind == kind and now in t.names), None)
+
+
+def remove_theme(id):
+    if using(THEMES[id].kind) == id:
+        plain(THEMES[id].kind)
+    for f in folders(id):
+        shutil.rmtree(f, ignore_errors=True)
+    (NOTES / id).unlink(missing_ok=True)
+
+
+# ---- extensions
+
+def metadata(uuid, place="extensions"):
+    try:
+        return json.loads((DATA / "gnome-shell" / place / uuid / "metadata.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def gnome():
+    return subprocess.run(["gnome-shell", "--version"], capture_output=True, text=True, check=True).stdout.split()[-1].split(".")[0]
+
+
+def offered(uuid):
+    try:
+        with ask(f"{SITE}/extension-info/?" + urllib.parse.urlencode({"uuid": uuid, "shell_version": gnome()})) as r:
+            info = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ValueError(f"there is no version for GNOME {gnome()} yet") from None
+        raise
+    return int(info["version"]), urllib.parse.urljoin(SITE, info["download_url"])
+
+
+def get_extension(uuid, found=None):
+    """Into the place from where GNOME takes updates when it starts, if it has the old one in use now."""
+    version, url = found or offered(uuid)
+    later = metadata(uuid) is not None and desktop_runs()
+    EXTENSIONS.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".vmable-", dir=DATA) as tmp:
+        tmp = Path(tmp)
+        download(url, tmp / "archive")
+        (files := tmp / "files").mkdir()
+        unpack(tmp / "archive", files)
+        if json.loads((files / "metadata.json").read_text())["uuid"] != uuid:
+            raise ValueError("this is another extension")
+        if (files / "schemas").is_dir():
+            subprocess.run(["glib-compile-schemas", "--strict", str(files / "schemas")], check=True)
+        to = DATA / "gnome-shell/extension-updates" / uuid if later else EXTENSIONS / uuid
+        to.parent.mkdir(parents=True, exist_ok=True)
+        swap(files, to)
+    if later:
+        say("later", uuid)
+    return version
+
+
+def bus_call(path, interface, method, uuid):
+    """To GNOME Shell, if it runs."""
+    if not desktop_runs():
+        return False
+    settings("org.gnome.shell")
+    try:
+        Gio.bus_get_sync(Gio.BusType.SESSION).call_sync("org.gnome.Shell", path, interface, method, GLib.Variant("(s)", (uuid,)), None, Gio.DBusCallFlags.NO_AUTO_START, 20000)
+        return True
+    except GLib.Error as e:
+        print(e.message)
+        return False
+
+
+def switch(uuid, on):
+    s = shell()
+    lists = {k: s.get_strv(k) for k in ("enabled-extensions", "disabled-extensions")}
+    s.set_strv("enabled-extensions", [u for u in lists["enabled-extensions"] if u != uuid] + [uuid] * on)
+    s.set_strv("disabled-extensions", [u for u in lists["disabled-extensions"] if u != uuid])
+    if on and s.get_boolean("disable-user-extensions"):
+        s.set_boolean("disable-user-extensions", False)
+    Gio.Settings.sync()
+
+
+def remove_extension(uuid):
+    switch(uuid, False)
+    bus_call("/org/gnome/Shell", "org.gnome.Shell.Extensions", "UninstallExtension", uuid)
+    for place in ("extensions", "extension-updates"):
+        shutil.rmtree(DATA / "gnome-shell" / place / uuid, ignore_errors=True)
+
+
+# ---- what the app asks for
+
+def state():
+    for id in THEMES:
+        if here(id):
+            say("here", id, version_of(id))
+    s, i = shell(), look()
+    for kind in KEYS:
+        if id := using(kind):
+            say("using", kind, id)
+        elif i.get_user_value(KEYS[kind]) and not (kind == "icons" and own(i.get_string(KEYS[kind]))):
+            say("using", kind, "?")                                     # something else, which the user chose in Ubuntu
+    on = set(s.get_strv("enabled-extensions")) - set(s.get_strv("disabled-extensions"))
+    for d in sorted(EXTENSIONS.glob("*@*")):
+        if m := metadata(d.name):
+            say("here", d.name, m.get("version", ""))
+            if d.name in on and not s.get_boolean("disable-user-extensions"):
+                say("on", d.name)
+            if metadata(d.name, "extension-updates"):
+                say("later", d.name)
+
+
+def get(id):
+    if id in THEMES:
+        if not here(id):
+            get_theme(id)
+        use(id)
+    else:
+        if not metadata(id):
+            get_extension(id)
+        # A shell that runs has not seen it: VMable's own extension shows it there. Else it finds it when it starts.
+        bus_call("/com/vmable/Extensions", "com.vmable.Extensions", "Load", id)
+        switch(id, True)
+
+
+def update(known):
+    """[known]: extensions that the app offers. Themes that somebody put here by hand are left as they are."""
+    def theme(id):
+        if here(id) and (old := version_of(id)) and (found := newest(THEMES[id]))[0] != old:
+            say("item", id)
+            say("updated", id, get_theme(id, found))
+
+    def extension(uuid):
+        if not (m := metadata(uuid)):
+            return
+        waits = metadata(uuid, "extension-updates") or {}
+        try:
+            found = offered(uuid)
+        except ValueError:                              # none for this GNOME: that is no news
+            return
+        if found[0] > max(m.get("version") or 0, waits.get("version") or 0):
+            say("item", uuid)
+            say("updated", uuid, get_extension(uuid, found))
+
+    for id in [*THEMES, *known]:
+        try:
+            (theme if id in THEMES else extension)(id)
+        except FAULTS as e:                             # the others may still go
+            say("failed", id, why(e))
+
+
+def why(e):
+    if isinstance(e, urllib.error.HTTPError):
+        return "GitHub allows no more requests for now. Try again in an hour" if e.code in (403, 429) else f"{e.code} {e.reason}: {e.url}"
+    return " ".join(str(e).split()) or type(e).__name__
+
+
+def main(what="", *ids):
+    if not what:
+        return state()
+    # Changing settings needs a bus.
+    if desktop_runs():
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + BUS
+    elif "VMABLE_LOOK_OWN_BUS" not in os.environ:
+        os.execvpe("dbus-run-session", ["dbus-run-session", "--", sys.argv[0], *sys.argv[1:]], {**os.environ, "VMABLE_LOOK_OWN_BUS": "1"})
+    for id in ids:
+        if id not in THEMES and id not in KEYS and ("@" not in id or "/" in id or id.startswith(".")):
+            sys.exit(f"{id}: unknown")
+    if what == "update":
+        return update(ids)
+    for id in ids:
+        say("item", id)
+        try:
+            if what == "get": get(id)
+            elif what == "use": plain(id) if id in KEYS else use(id)
+            elif what in ("on", "off"): switch(id, what == "on")
+            elif what == "remove": remove_theme(id) if id in THEMES else remove_extension(id)
+            else: sys.exit(f"{what}: unknown")
+            say("done", id)
+        except FAULTS as e:
+            say("failed", id, why(e))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

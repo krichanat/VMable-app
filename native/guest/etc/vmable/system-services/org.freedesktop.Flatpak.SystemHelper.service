@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.freedesktop.Flatpak.SystemHelper
+Exec=/usr/bin/env VMABLE_ROOT=1 HOME=/root USER=root LOGNAME=root FLATPAK_DISABLE_REVOKEFS=1 FLATPAK_GL_DRIVERS=host /usr/libexec/flatpak-system-helper

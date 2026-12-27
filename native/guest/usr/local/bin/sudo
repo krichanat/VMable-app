@@ -1,0 +1,128 @@
+#!/bin/bash
+# sudo, sudoedit, su and pkexec for the native Ubuntu (the other names are links to this file).
+#
+# Ubuntu's own cannot work inside an Android app: the kernel gives nobody more rights than the app has. Nor is that needed,
+# as every file of this Ubuntu belongs to the app. Programs only want to see that they are root, and vmrun tells them so when
+# VMABLE_ROOT=1 is in their environment, and all that they start, until one has VMABLE_ROOT=0. So nothing is asked and nothing
+# is gained: what Android keeps from the app (mounts, kernel settings, ports below 1024) stays out of reach.
+umask 022
+me=${0##*/} user=root use= home= shell= login= edit= back= dir= keep= all= set=()
+path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
+fail() { echo "$me: $*" >&2; exit 1; }
+
+case $me in
+sudoedit) me=sudo edit=1 ;;
+su)     # su [options] [-] [user [arguments]]
+    all=1 shell=1 args=()
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -|-l|--login) login=1 all= ;;
+        -c|--command|--session-command) args=(-c "$2"); shift ;;
+        --command=*) args=(-c "${1#*=}") ;;
+        -s|--shell|-g|--group|-G|--supp-group|-w|--whitelist-environment) [[ $1 == -s || $1 == --shell ]] && use=$2; shift ;;
+        --shell=*) use=${1#*=} ;;
+        -*) ;;
+        *) user=$1; shift; break ;;
+        esac
+        shift
+    done
+    set -- "${args[@]}" "$@" ;;
+pkexec) # pkexec [--user name] [--keep-cwd] program arguments
+    dir='~'
+    while [[ $1 == --* ]]; do
+        case $1 in
+        --version) echo "pkexec version 127"; exit ;;
+        --help) echo "pkexec [--user username] [--keep-cwd] [PROGRAM] [ARGUMENTS...]"; exit ;;
+        --user) user=$2; shift ;;
+        --keep-cwd) dir= ;;
+        esac
+        shift
+    done
+    [ $# = 0 ] && shell=1
+    set+=("PKEXEC_UID=$UID") ;;
+sudo)
+    [ $# = 0 ] && { echo "usage: sudo [-EHins] [-u user] [VAR=value] command [arguments]" >&2; exit 1; }
+    while [ $# -gt 0 ]; do
+        o=$1
+        case $o in
+        --) shift; break ;;
+        --user=*) user=${o#*=} ;;
+        --chdir=*) dir=${o#*=} ;;
+        --preserve-env=*) keep+=",${o#*=}" ;;
+        --user|--chdir|--group|--close-from|--prompt|--host|--other-user|--command-timeout|--chroot)
+            [ $# -gt 1 ] || fail "option '$o' requires an argument"
+            case $o in --user) user=$2 ;; --chdir) dir=$2 ;; --chroot) fail "a chroot is not possible here" ;; esac
+            shift ;;
+        --preserve-env) all=1 ;;
+        --login) login=1 ;;
+        --shell) shell=1 ;;
+        --edit) edit=1 ;;
+        --background) back=1 ;;
+        --set-home) home=1 ;;
+        --list) echo "User $(id -un) may run the following commands on $(uname -n):"; echo "    (ALL : ALL) NOPASSWD: ALL"; exit ;;
+        --validate|--reset-timestamp|--remove-timestamp) [ $# = 1 ] && exit 0 ;;
+        --version) echo "Sudo version 1.9.17p2"; exit ;;
+        --help) echo "usage: sudo [-EHins] [-u user] [VAR=value] command [arguments]"; exit ;;
+        --*) [[ $o == --*=* || $o =~ ^--(askpass|bell|no-update|non-interactive|preserve-groups|stdin)$ ]] || fail "unrecognized option '$o'" ;;
+        -?*)                                                    # one or more letters, the last perhaps with its value
+            o=${o#-}
+            while [ -n "$o" ]; do
+                c=${o:0:1} o=${o:1}
+                case $c in
+                [uDgCphUTR])
+                    [ $c = h ] && [ -z "$o" ] && [ $# = 1 ] && exec "$0" --help
+                    [ -n "$o" ] || { [ $# -gt 1 ] || fail "option requires an argument -- '$c'"; o=$2; shift; }
+                    case $c in u) user=$o ;; D) dir=$o ;; R) fail "a chroot is not possible here" ;; esac
+                    o= ;;
+                E) all=1 ;; i) login=1 ;; s) shell=1 ;; e) edit=1 ;; b) back=1 ;; H) home=1 ;;
+                l) exec "$0" --list ;;
+                V) exec "$0" --version ;;
+                v|k|K) [ $# = 1 ] && [ -z "$o" ] && exit 0 ;;
+                A|B|n|N|P|S) ;;
+                *) fail "invalid option -- '$c'" ;;
+                esac
+            done ;;
+        *=*) set+=("$o") ;;
+        *) break ;;
+        esac
+        shift
+    done
+    while [[ $1 == [A-Za-z_]*=* ]]; do set+=("$1"); shift; done ;;
+esac
+
+[[ $user == '#'* ]] && user=$(getent passwd "${user#\#}" | cut -d: -f1)
+IFS=: read -r name _ _ _ _ to sh < <(getent passwd "$user") || fail "unknown user $user"
+[ "$name" = root ] || [ "$name" = ubuntu ] || echo "$me: every program here runs as ubuntu, so this one does too, not as $name" >&2
+[ "$dir" = '~' ] || [ -n "$login" ] && dir=$to
+[ -z "$dir" ] || cd "$dir" || exit 1
+
+# What to run
+if [ -n "$edit" ]; then
+    set -- ${SUDO_EDITOR:-${VISUAL:-${EDITOR:-nano}}} "$@"
+elif [ -n "$login$shell" ]; then
+    [ "$me" = sudo ] && [ $# -gt 0 ] && set -- -c "$(printf '%q ' "$@")"
+    [ -n "$login" ] && set -- -l "$@"
+    [ "$me" = sudo ] && [ -z "$login" ] && use=${SHELL:-$sh}
+    set -- "${use:-$sh}" "$@"
+fi
+[ $# = 0 ] && exit 0
+if [[ $1 != */* ]]; then
+    command=$(PATH=$path type -P -- "$1") || fail "$1: command not found"
+    set -- "$command" "${@:2}"
+fi
+
+# Its environment: a fresh one, with what programs need for the screen and the GPU, or all of the old one.
+env=()
+if [ -z "$all" ]; then
+    env=(-i)
+    for v in TERM COLORTERM LANG LANGUAGE LS_COLORS DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP TZ VK_DRIVER_FILES SYSTEMD_DEVICE_VERIFY_SYSFS \
+        DEBIAN_FRONTEND ${!LC_@} ${keep//,/ }; do
+        [ -n "${!v+x}" ] && env+=("$v=${!v}")
+    done
+fi
+if [ "$name" = root ]; then env+=(VMABLE_ROOT=1); else env+=(VMABLE_ROOT=0); fi
+[ "$me" = sudo ] && [ -n "$all" ] && [ -z "$home$login" ] || env+=("HOME=$to")
+env+=("USER=$name" "LOGNAME=$name" "PATH=$path" "SHELL=${use:-$sh}")
+[ "$me" = sudo ] && env+=("SUDO_USER=$(id -un)" "SUDO_UID=$UID" "SUDO_GID=${GROUPS[0]}" "SUDO_COMMAND=$*")
+if [ -n "$back" ]; then env "${env[@]}" "${set[@]}" "$@" & exit 0; fi
+exec env "${env[@]}" "${set[@]}" "$@"

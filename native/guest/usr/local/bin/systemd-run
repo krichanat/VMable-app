@@ -1,0 +1,18 @@
+#!/bin/bash
+# There is no systemd here to hand a program to. What wants its child in a scope of its own (the terminal
+# does: systemd-run --user --scope COMMAND) gets the child itself; this is first in PATH.
+dir= vars=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        --) shift; break ;;
+        --working-directory=*) dir=${1#*=}; shift ;;
+        --setenv=*) vars+=("${1#*=}"); shift ;;
+        -E) vars+=("$2"); shift 2 ;;
+        -[puMHts]|--property|--unit|--slice|--description|--setenv|--uid|--gid|--nice|--service-type|--job-mode) shift 2 ;;
+        -*) shift ;;
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || exec "${SHELL:-/bin/bash}"
+[ -n "$dir" ] && cd "$dir"
+exec env "${vars[@]}" "$@"

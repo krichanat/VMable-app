@@ -1,0 +1,134 @@
+Stale tiles on Adreno 710, 720 and 722 (seen as torn text in GTK windows on the OPPO Reno 16)
+
+From upstream Mesa, merge request 47662 by Artem Peshkov:
+  65dba12a tu: Skip the BV bin preamble on A710, A720 and A722
+  b374f8b6 freedreno: Use 32x16 GMEM tile alignment on A710, A720 and A722
+Ours: the second entry for the A722 goes. It gave the chip 3 CCUs and highest bank bit 16; Qualcomm's
+kernel driver has 1 MB of GMEM and bank bit 15 for it, as the entry that stays.
+
+Generated-by: LLM
+---
+diff -urN a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+--- a/src/freedreno/common/freedreno_devices.py	2026-12-25 21:30:25.562388394 +0700
++++ b/src/freedreno/common/freedreno_devices.py	2026-12-25 21:30:25.577388410 +0700
+@@ -770,6 +770,7 @@
+         has_separate_chroma_filter = True,
+         has_sample_locations = True,
+         has_lpac = True,
++        has_bv = True,
+         has_getfiberid = True,
+         has_movs = True,
+         has_dp2acc = True,
+@@ -1083,11 +1084,11 @@
+         GPUId(chip_id=0xffff07010000, name="FD710"), # Default no-speedbin fallback
+     ], A6xxGPUInfo(
+         CHIP.A7XX,
+-        [a7xx_base, a7xx_gen1],
++        [a7xx_base, a7xx_gen1, GPUProps(has_bv = False)],
+         gmem_size = 512 * 1024,
+         num_ccu = 1,
+-        tile_align_w = 64,
+-        tile_align_h = 32,
++        tile_align_w = 32,
++        tile_align_h = 16,
+         tile_max_w = 1024,
+         tile_max_h = 1024,
+         num_vsc_pipes = 32,
+@@ -1103,11 +1104,11 @@
+         GPUId(chip_id=0xffff43020000, name="FD720"), # Default no-speedbin fallback
+     ], A6xxGPUInfo(
+         CHIP.A7XX,
+-        [a7xx_base, a7xx_gen1],
++        [a7xx_base, a7xx_gen1, GPUProps(has_bv = False)],
+         gmem_size = 1024 * 1024,
+         num_ccu = 2,
+-        tile_align_w = 64,
+-        tile_align_h = 32,
++        tile_align_w = 32,
++        tile_align_h = 16,
+         tile_max_w = 1024,
+         tile_max_h = 1024,
+         num_vsc_pipes = 32,
+@@ -1123,10 +1124,10 @@
+         GPUId(chip_id=0xffff43020100, name="Adreno (TM) 722"),
+     ], A6xxGPUInfo(
+         CHIP.A7XX,
+-        [a7xx_base, a7xx_gen1],
++        [a7xx_base, a7xx_gen1, GPUProps(has_bv = False)],
+         gmem_size = 1024 * 1024,
+         num_ccu = 2,
+-        tile_align_w = 64,
++        tile_align_w = 32,
+         tile_align_h = 16,
+         tile_max_w = 1024,
+         tile_max_h = 1024,
+@@ -1203,25 +1204,6 @@
+     ], A6xxGPUInfo(
+         CHIP.A7XX,
+         [a7xx_base, a7xx_gen1],
+-        num_ccu = 3,
+-        tile_align_w = 64,
+-        tile_align_h = 32,
+-        tile_max_w = 1024,
+-        tile_max_h = 1024,
+-        num_vsc_pipes = 32,
+-        cs_shared_mem_size = 32 * 1024,
+-        wave_granularity = 2,
+-        fibers_per_sp = 128 * 2 * 16,
+-        highest_bank_bit = 16,
+-        raw_magic_regs = a730_raw_magic_regs,
+-    ))
+-
+-add_gpus([
+-        GPUId(chip_id=0x43020100, name="FD722"),
+-        GPUId(chip_id=0xffff43020100, name="FD722"),
+-    ], A6xxGPUInfo(
+-        CHIP.A7XX,
+-        [a7xx_base, a7xx_gen1],
+         num_ccu = 3,
+         tile_align_w = 64,
+         tile_align_h = 32,
+diff -urN a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+--- a/src/freedreno/common/freedreno_dev_info.h	2026-12-25 21:30:25.567388399 +0700
++++ b/src/freedreno/common/freedreno_dev_info.h	2026-12-25 21:30:25.581388414 +0700
+@@ -183,6 +183,9 @@
+ 
+       bool has_lpac;
+ 
++      /* Separate bin visibility pipe for concurrent binning. */
++      bool has_bv;
++
+       /* True if getfiberid, getlast.w8, brcst.active, and quad_shuffle
+        * instructions are supported which are necessary to support
+        * subgroup quad and arithmetic operations.
+diff -urN a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-25 21:30:25.571388403 +0700
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc	2026-12-25 21:30:25.586388420 +0700
+@@ -2446,7 +2446,7 @@
+ 
+    device->bin_preamble_entry = tu_cs_end_sub_stream(&device->sub_cs, &preamble_cs);
+ 
+-   if (device->physical_device->info->chip >= 7) {
++   if (device->physical_device->info->props.has_bv) {
+       result = tu_cs_begin_sub_stream(&device->sub_cs, 256, &preamble_cs);
+       if (result != VK_SUCCESS)
+          return vk_startup_errorf(device->instance, result, "bin restore");
+@@ -2584,7 +2584,7 @@
+                                         sizeof(uint32_t)) |
+                   CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
+ 
+-   if (CHIP >= A7XX) {
++   if (phys_dev->info->props.has_bv) {
+       tu7_thread_control(cs, CP_SET_THREAD_BV);
+ 
+       tu_cs_emit_pkt7(cs, CP_SET_AMBLE, 3);
+@@ -2593,7 +2593,9 @@
+       tu_cs_emit(cs, CP_SET_AMBLE_2_DWORDS(cmd->device->bin_preamble_bv_entry.size /
+                                            sizeof(uint32_t)) |
+                      CP_SET_AMBLE_2_TYPE(BIN_PREAMBLE_AMBLE_TYPE));
++   }
+ 
++   if (CHIP >= A7XX) {
+       tu7_thread_control(cs, CP_SET_THREAD_BOTH);
+ 
+       tu7_set_pred_mask(cs, (1u << TU_PREDICATE_VTX_STATS_RUNNING) |

@@ -1,0 +1,4 @@
+<!doctype html><title>g:</title><body style="margin:0;font:20px sans-serif"><div style="margin:40px 60px;width:700px" id=t></div><a href="#two" id=l style="position:fixed;left:60px;bottom:10px;height:50px;line-height:50px;background:#ddd">go to the second page</a>
+<script>t.innerHTML=Array.from({length:120},(_,i)=>'<p style="margin:0 0 20px">Line '+i+' of a long text that goes on for a while</p>').join('');let k=0,m=0,q=0;
+const s=()=>document.title='g:'+[k,m,Math.round(scrollY+visualViewport.offsetTop),String(getSelection()).slice(0,40).replace(/\\s+/g,' '),location.hash,visualViewport.scale.toFixed(2),q].join('|');
+addEventListener('click',()=>{k++;s()});addEventListener('contextmenu',()=>{m++;s()});addEventListener('scroll',s);document.addEventListener('selectionchange',s);addEventListener('hashchange',s);visualViewport.addEventListener('resize',s);addEventListener('keydown',()=>{q++;s()});s()</script>

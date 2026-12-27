@@ -1,0 +1,58 @@
+#cloud-config
+# VMable unattended Ubuntu Desktop install. Login: user / user (change with passwd)
+{
+ "autoinstall": {
+  "version": 1,
+  "interactive-sections": [],
+  "locale": "en_US.UTF-8",
+  "keyboard": {
+   "layout": "us"
+  },
+  "timezone": "Asia/Bangkok",
+  "source": {
+   "id": "ubuntu-desktop-minimal"
+  },
+  "identity": {
+   "hostname": "vmable-ubuntu",
+   "realname": "User",
+   "username": "user",
+   "password": "$6$vmablesalt$/vtABhTfCwEC3pAbWMq.brWgRcLoT8PgCxt1c58hMyPuSMnZjSS5vtEa3JBOrFo4.FUeIODvO2Jg1/MZOiMZu/"
+  },
+  "storage": {
+   "layout": {
+    "name": "direct"
+   }
+  },
+  "codecs": {
+   "install": false
+  },
+  "drivers": {
+   "install": false
+  },
+  "oem": {
+   "install": false
+  },
+  "updates": "security",
+  "shutdown": "poweroff",
+  "late-commands": [
+   "mkdir -p /target/etc/dconf/db/local.d /target/etc/dconf/profile",
+   "printf 'user-db:user\\nsystem-db:local\\n' > /target/etc/dconf/profile/user",
+   "printf %b \"[org/gnome/desktop/interface]\\nenable-animations=false\\n\\n[org/gnome/desktop/session]\\nidle-delay=uint32 0\\n\\n[org/gnome/desktop/screensaver]\\nlock-enabled=false\\n\\n[org/gnome/settings-daemon/plugins/power]\\nsleep-inactive-ac-type='nothing'\\n\\n[org/gnome/desktop/search-providers]\\ndisable-external=true\\n\\n[org/freedesktop/tracker/miner/files]\\nindex-recursive-directories=@as []\\nindex-single-directories=@as []\\ncrawling-interval=-2\\nenable-monitors=false\\n\\n[desktop/ibus/panel/emoji]\\nload-emoji-at-startup=false\\n\\n[org/gnome/shell]\\ndisabled-extensions=['ding@rastersoft.com']\\n\\n[org/gnome/software]\\ndownload-updates=false\\nallow-updates=false\\n\" > /target/etc/dconf/db/local.d/00-vmable",
+   "curtin in-target -- dconf update",
+   "curtin in-target -- systemctl disable unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer fwupd-refresh.timer motd-news.timer man-db.timer || true",
+   "curtin in-target -- systemctl mask packagekit.service || true",
+   "curtin in-target -- systemctl mask snapd.service snapd.socket snapd.seeded.service snapd.apparmor.service fwupd.service plocate-updatedb.timer e2scrub_all.timer ua-timer.timer esm-cache.service upki-fetch.service upki-fetch.timer systemd-networkd-wait-online.service || true",
+   "curtin in-target -- systemctl --global mask tracker-miner-fs-3.service localsearch-3.service tracker-extract-3.service localsearch-extractor-3.service gnome-initial-setup-first-login.service gnome-initial-setup-upgrade-login.service || true",
+   "for d in update-notifier gnome-software-service org.gnome.Software; do f=/target/etc/xdg/autostart/$d.desktop; [ -f $f ] && sed -i '/^\\[Desktop Entry\\]/a Hidden=true' $f; done; true",
+   "mkdir -p /target/etc/gdm3 && printf '[daemon]\\nAutomaticLoginEnable=true\\nAutomaticLogin=user\\n' > /target/etc/gdm3/custom.conf",
+   "mkdir -p /target/home/user/.config && echo yes > /target/home/user/.config/gnome-initial-setup-done && curtin in-target -- chown -R user:user /home/user/.config",
+   "mkdir -p /target/etc/default/grub.d && printf 'GRUB_TIMEOUT=0\\nGRUB_TIMEOUT_STYLE=hidden\\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash mitigations=off\"\\n' > /target/etc/default/grub.d/99-vmable.cfg",
+   "curtin in-target -- update-grub || true",
+   "printf 'vm.swappiness=10\\n' > /target/etc/sysctl.d/99-vmable.conf",
+   "sed -i -E '/[[:space:]]\\/boot\\/efi[[:space:]]/ s/(vfat[[:space:]]+)([^[:space:]]+)/\\1\\2,nofail,x-systemd.device-timeout=10min/' /target/etc/fstab",
+   "for u in org.gnome.Shell@.service gnome-session-manager@.service; do mkdir -p /target/etc/systemd/user/$u.d; printf '[Service]\\nTimeoutStartSec=15min\\n' > /target/etc/systemd/user/$u.d/50-vmable-slow-vm.conf; done",
+   "mkdir -p /target/etc/systemd/system/gdm.service.d && printf '[Service]\\nTimeoutStartSec=15min\\n' > /target/etc/systemd/system/gdm.service.d/50-vmable-slow-vm.conf",
+   "curtin in-target -- systemctl disable ModemManager.service cups-browsed.service kdump-tools.service whoopsie.service apport.service NetworkManager-wait-online.service || true"
+  ]
+ }
+}

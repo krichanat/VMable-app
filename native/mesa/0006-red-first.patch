@@ -1,0 +1,18 @@
+diff --git a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+index 62ef19d..1eb9dc4 100644
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -250,6 +250,13 @@ dri2_match_config(const struct _egl_config *conf, const struct _egl_config *crit
+       return EGL_FALSE;
+ #endif
+ 
++   /* GBM's surfaces have the format of the visual, and a screen may take only
++    * those with red first: keep them apart from their blue first twins.
++    */
++   if (conf->Display->Platform == _EGL_PLATFORM_DRM &&
++       conf->NativeVisualID != criteria->NativeVisualID)
++      return EGL_FALSE;
++
+    if (_eglCompareConfigs(conf, criteria, NULL, EGL_FALSE) != 0)
+       return EGL_FALSE;
+ 
