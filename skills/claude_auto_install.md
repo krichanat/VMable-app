@@ -231,6 +231,8 @@ Offer this, don't do all of it. To leave the desktop without ending Ubuntu, pres
 
 **Apps.** Page "Apps" / "แอป": each has a button "Install · SIZE" / "ติดตั้ง · SIZE" and later says "Installed" / "ติดตั้งแล้ว". In Ubuntu there is also GNOME Software, and `sudo apt install NAME` in the Terminal. `sudo` asks for no password. Snaps don't work.
 
+**Language.** Ubuntu speaks English at first. "Language" / "ภาษา" on the Ubuntu page has about 50 others. The desktop uses it from its next start.
+
 **Looks.** Page "Customize" / "ปรับแต่ง" (on a phone it is in the list on the Ubuntu page), with pictures of everything:
 
 - "Pointers" / "เมาส์": Bibata Modern Ice is easy to see on a tablet.

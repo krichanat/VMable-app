@@ -63,6 +63,9 @@ class SecondScreen(private val activity: Activity, private val changed: (Boolean
         changed(shown != null)
     }
 
+    /** The desktop is in front again. A monitor that came while another app was there has been refused by Android until now. */
+    fun again() { if (shown?.isShowing != true) find()?.let(::show) }
+
     fun end() = show(null)
 
     private inner class Picture(display: Display) : Presentation(activity, display), SurfaceHolder.Callback {

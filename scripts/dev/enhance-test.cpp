@@ -51,7 +51,7 @@ int main(int argc, char **argv) {       // MODEL PICTURE REAL OUT.png [NPU'S FIL
             c[i] = resize(small, W, H);
         }
         auto p = std::make_shared<Picture>();
-        *p = {W, H, std::vector<uint8_t>(size_t(W) * H * 3 / 2), 0, float(real)};
+        *p = {W, H, std::vector<uint8_t>(size_t(W) * H * 3 / 2), 0, float(real), getenv("WIDE") != nullptr};
         for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
             const float R = std::clamp(c[0].row(y)[x], 0.f, 255.f), G = std::clamp(c[1].row(y)[x], 0.f, 255.f), B = std::clamp(c[2].row(y)[x], 0.f, 255.f);
             p->at[size_t(y) * W + x] = uint8_t(16.5f + 0.257f * R + 0.504f * G + 0.098f * B);

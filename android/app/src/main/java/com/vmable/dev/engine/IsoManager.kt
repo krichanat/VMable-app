@@ -336,6 +336,7 @@ class IsoDownloadService : Service() {
         val apps = (application as com.vmable.dev.VmableApp).apps
         val camera = (application as com.vmable.dev.VmableApp).camera
         val looks = (application as com.vmable.dev.VmableApp).looks
+        val languages = (application as com.vmable.dev.VmableApp).languages
         // With the screen off the processor would sleep in the middle of unpacking.
         val awake = getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "vmable:download").apply { acquire(6 * 3600_000L) }
         isos.worker = isos.scope.launch {
@@ -348,8 +349,9 @@ class IsoDownloadService : Service() {
                 ubuntu.finish { show(getString(R.string.ubuntu_setting_up), it) }
                 apps.work { a, part -> show(getString(R.string.apps_installing, a.title), part) }
                 looks.work { l, part -> show(getString(R.string.apps_installing, l.title), part) }
+                languages.work { l, part -> show(getString(R.string.apps_installing, l.name(resources.configuration.locales[0])), part) }
                 camera.work { show(getString(R.string.camera_ai_downloading), it) }
-                val more = synchronized(isos) { (isos.items.value.any { it.state == IsoState.QUEUED } || apps.waiting || looks.waiting || camera.waiting).also { if (!it) isos.worker = null } }
+                val more = synchronized(isos) { (isos.items.value.any { it.state == IsoState.QUEUED } || apps.waiting || looks.waiting || languages.waiting || camera.waiting).also { if (!it) isos.worker = null } }
             } while (more)
             if (awake.isHeld) awake.release()
             if (synchronized(isos) { isos.worker } == null) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(latest) }        // else the next one has begun

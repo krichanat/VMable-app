@@ -31,6 +31,9 @@ while IFS= read -r -d '' v; do
     [[ $v == [A-Za-z]*([A-Za-z0-9_])=* && $v != SHLVL=* ]] && export "${v?}"
 done < <(timeout 10 bash -lc 'env -0 >&3' 3>&1 >/dev/null 2>&1 </dev/null)
 
+# The language that was chosen in the app or in Ubuntu's settings, if it is here. Without this, a missing one would also cost the letters.
+LC_ALL=C locale -a | grep -qix "${LANG/UTF-8/utf8}" || export LANG=C.UTF-8
+
 # Sockets left over from last time are replaced by their owners (dbus-daemon, mutter, pipewire).
 log=/home/ubuntu/.cache/vmable
 mkdir -p $log "$XDG_RUNTIME_DIR" /run/dbus /tmp/.X11-unix /tmp/.ICE-unix \

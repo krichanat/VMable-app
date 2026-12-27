@@ -113,7 +113,7 @@
     <string name="camera_plain">Normal, up to 10×</string>
     <string name="camera_plain_about">Photos are saved as the camera sees them.</string>
     <string name="camera_ai">Sharper photos with AI</string>
-    <string name="camera_ai_about">From 2× on, several pictures become one photo and AI on this device makes it sharper, in 10 seconds or so. Zooms to 10×, and with a telephoto lens to 30×, 50× or 120×. Not for videos. Downloads %1$s.</string>
+    <string name="camera_ai_about">At every zoom from 0.6× on, several pictures become one photo and AI on this device makes it sharper, in 10 seconds or so. Without zoom, a slow graphics chip only merges them. Zooms to 10×, and with a telephoto lens to 30×, 50× or 120×. Not for videos. Downloads %1$s.</string>
     <string name="camera_npu">Use the NPU</string>
     <string name="camera_npu_about">The chip\'s own AI part does it in about a second, instead of the GPU in 7 seconds or more. Downloads 67 MB once and then prepares it for 1 to 4 minutes. Works with this device\'s Snapdragon.</string>
     <string name="camera_ai_downloading">Getting the AI for the camera ready</string>
@@ -621,6 +621,12 @@
     <string name="studio_terms">Android Studio comes from Google. By installing it, you agree to Google\'s Android Software Development Kit License Agreement.</string>
     <string name="studio_terms_read">Read the terms</string>
     <string name="studio_terms_agree">Agree and install</string>
+    <string name="language">Language</string>
+    <string name="language_about">What language Ubuntu speaks</string>
+    <string name="language_note">For the desktop, its programs and dates. A language with an arrow is downloaded first. This app itself follows Android\'s language.</string>
+    <string name="language_restart">%1$s is ready. Save your work, then restart Ubuntu to use it.</string>
+    <string name="language_failed">Could not be installed. Tap to try again. %1$s</string>
+    <string name="language_download">Is downloaded first</string>
     <string name="customize">Customize</string>
     <string name="customize_about">Pointers, icons and GNOME extensions for Ubuntu</string>
     <string name="look_pointers">Pointers</string>

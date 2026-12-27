@@ -5,7 +5,7 @@ description: Sets up sharper zoom photos with on-device AI in VMable's Ubuntu Ca
 
 # Sharper photos with AI
 
-From 2× on, VMable merges several pictures into one photo and lets a network on the device sharpen it. No photo leaves the device.
+At every zoom from 0.6× on, VMable merges several pictures into one photo and lets a network on the device sharpen it. No photo leaves the device.
 
 ## Working on the device's screen
 
@@ -73,7 +73,7 @@ They should look at it there or in Files. Camera's own gallery may still show th
 
 ## 4. If it does nothing
 
-- **Under 2×** nothing happens, on purpose.
+- **Without zoom (under 2×)** the photo is sharp already, so the difference is small. It has less noise, and is twice as wide when the AI adds detail. A slow GPU, or one with little free memory, only merges the pictures there: "the network has too little time or memory" in the log below.
 - **"The AI is not there yet."** / "ยังไม่มีไฟล์ AI" has the reason after it, usually the network.
 - **It gets no sharper at all:** `adb logcat -d -s VMableCamera` says which GPU does it ("the network is on the GPU, ..."). "there is no GPU for the network" means that Android's Vulkan driver can't run it on this device. Photos are then only merged from several pictures.
 - **It is slow or the NPU is not used:** the device may be hot or short of memory. Close programs, let it cool down, open VMable again.

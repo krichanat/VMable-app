@@ -10,7 +10,7 @@ These files teach Claude to set VMable up together with you. You need [Claude Co
 |---|---|
 | [`claude_auto_install.md`](claude_auto_install.md) | From nothing to a running Ubuntu |
 | [`claude_apps_skill.md`](claude_apps_skill.md) | Chrome, WPS Office, OBS, VS Code and other programs |
-| [`claude_customize_skill.md`](claude_customize_skill.md) | Pointers, icons and GNOME extensions |
+| [`claude_customize_skill.md`](claude_customize_skill.md) | Pointers, icons, GNOME extensions and Ubuntu's language |
 | [`claude_smooth-zoom_skill.md`](claude_smooth-zoom_skill.md) | Smooth zoom, and calibrating the lenses |
 | [`claude_camera-ai_skill.md`](claude_camera-ai_skill.md) | Sharper zoom photos, NPU |
 | [`claude_update_skill.md`](claude_update_skill.md) | A newer VMable, keeping Ubuntu |

@@ -34,7 +34,10 @@ constexpr int kTile = 240, kEdge = 10;      // at most what it gets at once; the
 constexpr int kLongest = 480;       // four times this is the photo's width; what the sensor saw beyond it comes back in hold()
 constexpr int kLongestNpu = 960;    // on the NPU that is four times the tiles, and still quick
 constexpr int64_t kPatience = 8000;  // ms: a GPU that would take longer gets a smaller photo, but not less than half as wide
+constexpr int64_t kPatienceWide = 20000;     // a photo without zoom is only better if the network gets as much of it as on the NPU: a slow GPU does not try
 constexpr float kDetail = 0.6f;     // a video's picture never has more detail than so many of its pixels, however many the sensor has
+// That is so far away. Without zoom there is no such limit: how sharp the photo is gets measured, all of it stays, and the network only adds
+// what lies beyond. With the limit, it drew water and leaves anew that the sensor had seen, and they became blurred.
 constexpr float kStill = 1.6f;      // how much of the noise goes: 1.2 leaves half of it, with 2 leaves of trees become one surface
 constexpr float kTrust = 0.9f, kTrustFace = 0.5f;
 // Far away a photo is blurred: by the lens, a trembling hand, Android's own work on it. Then its pixels hold less than they could, and
@@ -100,11 +103,11 @@ ncnn::Net *net(const std::string &model) {
     return gNet.get();
 }
 
+/** How many ms the GPU needs for a photo of [w] x [h]. */
+float takes(int w, int h) { return gPace * (w + 2 * kEdge) * (h + 2 * kEdge); }
+
 /** By how much a photo of [w] x [h] has to be smaller so that nobody waits too long. */
-float bearable(int w, int h) {
-    const float takes = gPace * (w + 2 * kEdge) * (h + 2 * kEdge);
-    return takes <= kPatience ? 1 : std::max(0.5f, std::sqrt(kPatience / takes));
-}
+float bearable(int w, int h) { return takes(w, h) <= kPatience ? 1 : std::max(0.5f, std::sqrt(kPatience / takes(w, h))); }
 
 /** Beyond the photo's edge the network gets what is before it, as in a mirror. The last line again and again would become stripes. */
 int mirrored(int at, int size) { return at < 0 ? -at : at >= size ? 2 * size - 2 - at : at; }
@@ -226,12 +229,13 @@ Result photo(uint8_t *rgba, int w, int h, int stride, uint8_t *large, int largeS
         if (float a = apart(resize(c, 96, 96), small); a < least) least = a, seen = std::move(c);
     }
 
-    const float part = std::min(kDetail, one.real / one.w);         // of the photo's pixels the sensor had this many
+    const float part = std::min(one.wide ? 1.f : kDetail, one.real / one.w);         // of the photo's pixels the sensor had this many
     Result result = MERGED;
     bool onNpu = chipReady.valid() && chipReady.get();
     if (ncnn::Net *n = nullptr; onNpu || (wanted && (n = net(model)))) {
         int realW = std::max(32, int(std::lround(w * part))), realH = std::max(32, int(std::lround(h * part)));
-        const float fits = std::min(1.f, float(onNpu ? kLongestNpu : kLongest) / std::max(realW, realH));
+        const int longest = onNpu || one.wide ? kLongestNpu : kLongest;
+        const float fits = std::min(1.f, float(longest) / std::max(realW, realH));
         float noise = 0;
         Colour clean = burst::still(resize(seen, realW, realH), kStill, &noise);
         const float detail = burst::finest(clean[1], kKeeps), blurred = std::clamp((1 - detail) / 0.3f, 0.f, 1.f);
@@ -239,40 +243,52 @@ Result photo(uint8_t *rgba, int w, int h, int stride, uint8_t *large, int largeS
             realW = std::max(32, int(std::lround(realW * detail))), realH = std::max(32, int(std::lround(realH * detail)));
             clean = resize(clean, realW, realH);
         }
-        seen = resize(clean, w, h);
+        // Only what is enlarged anyway can do without its finest pixels. A wide photo stays as it was merged, and the network adds to that.
+        if (!one.wide) seen = resize(clean, w, h);
         LOGI("the photo's noise: %.2f of 255; %.0f%% of the detail that it could have", noise * 255, detail * 100);
         const int64_t start = now();
         const Colour small = resize(clean, int(realW * fits), int(realH * fits));
+        const float held = one.wide ? 1 : 1 - blurred * (1 - kHeld);       // without zoom, all that the camera saw is worth more than what the network thinks
+        // A sharp photo may have more than the network makes of the little that a slow GPU can take: then there is nothing to add.
+        auto onGpu = [&](const Colour &from, Colour &to) {
+            const float less = one.wide ? 1 : bearable(from[0].w, from[0].h);
+            if (less < 1) LOGI("this GPU is slow: the network gets %.0f%% of the photo's width", less * 100);
+            return less == 1 ? make(*n, from, to) : make(*n, resize(from, int(from[0].w * less), int(from[0].h * less)), to);
+        };
+        const bool room = !one.wide || large || detail < 1;     // a sharp wide photo has no place for more but in a larger one
+        auto worth = [&] { return one.wide ? room && takes(small[0].w, small[0].h) <= kPatienceWide : small[0].w * bearable(small[0].w, small[0].h) * kTimes > realW * held * 1.05f; };
         Colour made;
         auto twice = [&](auto &&once) {
             if (!once(small, made)) return false;
-            if (std::max(made[0].w, made[0].h) > (onNpu ? kLongestNpu : kLongest)) return true;
+            if (std::max(made[0].w, made[0].h) > longest) return true;
             const Colour in = std::move(made);      // so far away that four times is not enough
             return once(in, made);
         };
-        bool ok = onNpu && twice([](const Colour &from, Colour &to) { return make(from, to); });
-        if (!ok && onNpu) LOGE("the NPU failed, now the GPU"), onNpu = false, n = net(model);
-        if (!ok && n) ok = twice([&](const Colour &from, Colour &to) {
-            const float less = bearable(from[0].w, from[0].h);
-            if (less == 1) return make(*n, from, to);
-            LOGI("this GPU is slow: the network gets %.0f%% of the photo's width", less * 100);
-            return make(*n, resize(from, int(from[0].w * less), int(from[0].h * less)), to);
-        });
+        bool ok = onNpu && room && twice([](const Colour &from, Colour &to) { return make(from, to); });
+        if (!ok && onNpu && room) LOGE("the NPU failed, now the GPU"), onNpu = false, n = net(model);
+        const bool adds = ok || (room && !n) || (n && worth());
+        if (!ok && n && adds) ok = twice(onGpu);
         drawn = now() - start;
         if (ok) {
             // The network makes more pixels than the photo has: they are what is seen of its work when the photo is looked at closely.
             const int times = large && std::max(made[0].w, made[0].h) > std::max(w, h) * 1.15f ? 2 : 1;
             std::vector<Face> there = faces;
             for (Face &f : there) f = {f.left * times, f.top * times, f.right * times, f.bottom * times};
-            const Plane trust = trusted(w * times, h * times, there, kTrust + blurred * (1 - kTrust));
-            const float held = 1 - blurred * (1 - kHeld);
+            const Plane trust = trusted(w * times, h * times, there, one.wide ? kTrust : kTrust + blurred * (1 - kTrust));
             for (int c = 0; c < 3; c++) {
-                if (times > 1) seen[c] = burst::resize(clean[c], w * times, h * times);
-                seen[c] = burst::hold(made[c], seen[c], std::max(16, int(realW * held)), std::max(16, int(realH * held)), trust);
+                const int heldW = std::max(16, int(realW * held)), heldH = std::max(16, int(realH * held));
+                if (one.wide && detail == 1) {          // every pixel counts: made larger and smaller again, they would lose some of it
+                    const Plane truth = std::move(seen[c]);
+                    seen[c] = burst::hold(made[c], burst::resize(truth, w * times, h * times), truth, trust);
+                } else {
+                    if (times > 1) seen[c] = burst::resize(one.wide ? seen[c] : clean[c], w * times, h * times);
+                    seen[c] = burst::hold(made[c], seen[c], heldW, heldH, trust);
+                }
                 made[c] = {};
             }
             result = times > 1 ? LARGE : MADE;
-        } else LOGE("the network failed");
+        } else if (adds) LOGE("the network failed");
+        else LOGI("the network has too little time or memory to make such a sharp photo sharper: its pictures are only merged");
     } else if (wanted) LOGE("the network could not be loaded");
     burst::rows(seen[0].h, [&](int y) {
         uint8_t *out = result == LARGE ? large + size_t(y) * largeStride : rgba + size_t(y) * stride;

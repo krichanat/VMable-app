@@ -54,9 +54,10 @@ VMable คือแอป Android ที่เอา **Ubuntu Desktop 26.10 ต�
 | **Rotation** | Turning the device makes Ubuntu's screen upright or wide, always filling it. On a narrow screen the top bar rearranges itself |
 | **Touch** | Right-click, drag, scroll wheel, Back and zoom with fingers, plus three-finger gestures. A real mouse works too |
 | **Keyboard** | Android's on-screen keyboard (any language, as text), GNOME's own one, or a real keyboard |
+| **Language** | Ubuntu speaks English at first. VMable has a list of about 50 languages for it, and downloads what the chosen one needs from Ubuntu's archive |
 | **Second screen** | A monitor that Android reports becomes a second GNOME screen |
 | **Sound** | Speaker and microphone through PipeWire. GNOME's volume and Android's are the same |
-| **Cameras** | Front and back, up to 1080p at 30 fps, for GNOME Camera, Chrome and OBS. On GNOME Camera's picture: zoom buttons, a zoom ring, pinch, a tap for focus and light, a slide for brightness, a hold that locks both, smooth changes from lens to lens, and its shape (4:3 at first, 16:9, 21:9, 1:1; upright when the device is). Photos from 2 times on can be made sharper by a network on the device, on its GPU or on a tried NPU (optional, downloaded). It zooms 10 times, further with a telephoto lens, and up to 200 times as an experiment; other lenses, if Android lets apps have them, are cameras of their own |
+| **Cameras** | Front and back, up to 1080p at 30 fps, for GNOME Camera, Chrome and OBS. On GNOME Camera's picture: zoom buttons, a zoom ring, pinch, a tap for focus and light, a slide for brightness, a hold that locks both, smooth changes from lens to lens, and its shape (4:3 at first, 16:9, 21:9, 1:1; upright when the device is). Photos at every zoom from 0.6 times on can be made sharper by a network on the device, on its GPU or on a tried NPU (optional, downloaded). It zooms 10 times, further with a telephoto lens, and up to 200 times as an experiment; other lenses, if Android lets apps have them, are cameras of their own |
 | **Video chip** | Decoding for Chrome (H.264, VP9, AV1) and VLC (also HEVC). H.264 encoding for OBS and GNOME's screen recorder |
 | **System menus** | Battery, power mode, brightness, Wi-Fi, Bluetooth, location, airplane mode, time and host name |
 | **Software** | `apt`, `sudo`, GNOME Software, Flatpak from Flathub, updates with "Restart & Update" |
@@ -342,6 +343,7 @@ These need a debug build on a device that is connected with `adb`. With more tha
 | `scripts/check-public.py` | Private data, dead links, missing translations, and whether the labels in `skills/` are those of the app |
 | `cd android && ./gradlew :app:testDebugUnitTest` | Finger gestures, typing, squashfs, screen shapes |
 | `scripts/dev/e2e/run.sh desktop` | The app's real code against a real GNOME and real programs, on the PC without a device |
+| `scripts/dev/monitor.sh` | A second monitor for the device, as a window on the PC, over a cable or Wi-Fi. Needs scrcpy |
 | `scripts/dev/e2e/run.sh pictures` | Pictures of the app's pages on a tablet and a phone, in Thai and English |
 | `native/tests/` | vmrun, the sandbox and the document portal, run inside Ubuntu |
 | `native/tests/touchpad-test.sh` | The touchpad with the real libinput, on the PC |

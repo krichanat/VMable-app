@@ -3,13 +3,17 @@
 # its maker, signed or with the checksum below. The app follows the lines that start with "@".
 #   vmable-apps            which of them are here:           @have chrome
 #   vmable-apps NAME...    installs them, one after another: @app chrome    @progress 42    @have chrome, or @failed chrome why
+# A language is one of them too (linux/Languages.kt), under the name of its locale, such as th_TH:
+#   vmable-apps languages  which of them are here:           @have th_TH
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 umask 022
 all=(store chrome camera wps obs trayscale code claude antigravity studio git adb)
 files=/var/cache/vmable
 
+pack() { case $1 in zh_CN | zh_SG) echo zh-hans ;; zh_*) echo zh-hant ;; *) echo "${1%_*}" ;; esac; }     # as Ubuntu calls it
 have() {
     case $1 in
+    [a-z]*_[A-Z][A-Z]) [ -e /var/lib/dpkg/info/language-pack-gnome-$(pack $1)-base.list ] && grep -qx "$1.utf8" <<<"${locales:=$(locale -a)}" ;;
     store) [ -x /usr/bin/gnome-software ] && [ -e /home/ubuntu/.local/share/flatpak/repo/flathub.trustedkeys.gpg ] ;;
     chrome) [ -x /opt/google/chrome/chrome ] ;;
     camera) [ -x /usr/bin/snapshot ] ;;
@@ -24,6 +28,7 @@ have() {
     adb) [ -x /usr/bin/adb ] ;;
     esac
 }
+[ "$*" = languages ] && { locales=$(locale -a); for a in $(sed -n 's/^\([a-z]*_[A-Z][A-Z]\)\.utf8$/\1/p' <<<"$locales"); do have $a && echo "@have $a"; done; exit 0; }
 [ $# = 0 ] && { for a in "${all[@]}"; do have $a && echo "@have $a"; done; exit 0; }
 
 apt() { apt-get -q -y -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o APT::Keep-Downloaded-Packages=false -o Dpkg::Options::=--force-confold "$@"; }
@@ -108,6 +113,11 @@ app_antigravity() {
     first_from vmable-antigravity https://us-central1-apt.pkg.dev/doc/repo-signing-key.gpg \
         https://us-central1-apt.pkg.dev/projects/antigravity-auto-updater-dev antigravity-app-debian antigravity-app
 }
+# Everything that Ubuntu has for it: the texts, a dictionary, fonts, and a way to type it where a keyboard is not enough.
+app_language() {
+    get language-pack-$(pack $1) language-pack-gnome-$(pack $1) $(check-language-support -l $1)
+    locale -a | grep -qx "$1.utf8" || locale-gen $1.UTF-8
+}
 app_git() { get git; }
 app_adb() { get adb; }                                  # Google's own is for PC processors only
 # Google makes Android Studio for Linux on PC processors only. Nearly all of it is Java: with JetBrains' Java for ARM, and their
@@ -184,7 +194,9 @@ for a; do
         updated=1
     }
     said=$files/$a.log
-    ( set -eo pipefail; app_$a ) > >(tee $said) 2>&1       # not in an "if": that would switch off the -e
+    locales= what=app_$a
+    [[ $a = *_* ]] && what="app_language $a"
+    ( set -eo pipefail; $what ) > >(tee $said) 2>&1       # not in an "if": that would switch off the -e
     code=$?
     if [ $code = 0 ] && have $a; then echo "@have $a"
     else sleep 0.2; echo "@failed $a $(grep -v '^@' $said | grep . | tail -n 1)"; fi

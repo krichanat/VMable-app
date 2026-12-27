@@ -110,7 +110,7 @@
     <string name="camera_plain">แบบปกติ ซูมได้ 10 เท่า</string>
     <string name="camera_plain_about">บันทึกรูปตามที่กล้องเห็น</string>
     <string name="camera_ai">มี AI ช่วยให้รูปชัดขึ้น</string>
-    <string name="camera_ai_about">ตั้งแต่ 2 เท่าขึ้นไป แอปจะรวมหลายภาพเป็นรูปเดียว แล้วให้ AI ในเครื่องทำให้คมขึ้น ใช้เวลาราว 10 วินาที ซูมได้ 10 เท่า ถ้ามีเลนส์เทเลจะได้ 30, 50 หรือ 120 เท่า ใช้กับวิดีโอไม่ได้ ต้องโหลดเพิ่ม %1$s</string>
+    <string name="camera_ai_about">ทุกระยะตั้งแต่ 0.6 เท่า แอปจะรวมหลายภาพเป็นรูปเดียว แล้วให้ AI ในเครื่องทำให้คมขึ้น ใช้เวลาราว 10 วินาที ถ้าไม่ได้ซูมและการ์ดจอช้า จะแค่รวมภาพ ซูมได้ 10 เท่า ถ้ามีเลนส์เทเลจะได้ 30, 50 หรือ 120 เท่า ใช้กับวิดีโอไม่ได้ ต้องโหลดเพิ่ม %1$s</string>
     <string name="camera_npu">ใช้ NPU</string>
     <string name="camera_npu_about">ให้ชิป AI ในเครื่องทำแทน GPU จากราว 7 วินาทีเหลือประมาณ 1 วินาที โหลดเพิ่ม 67 MB ครั้งเดียว แล้วเตรียมอีก 1-4 นาที ใช้กับ Snapdragon ของเครื่องนี้ได้</string>
     <string name="camera_ai_downloading">กำลังเตรียม AI ของกล้อง</string>
@@ -609,6 +609,12 @@
     <string name="studio_terms">Android Studio เป็นของ Google การติดตั้งถือว่าคุณยอมรับข้อตกลง Android Software Development Kit License Agreement ของ Google</string>
     <string name="studio_terms_read">อ่านข้อตกลง</string>
     <string name="studio_terms_agree">ยอมรับและติดตั้ง</string>
+    <string name="language">ภาษา</string>
+    <string name="language_about">ภาษาที่ Ubuntu ใช้</string>
+    <string name="language_note">ใช้กับเดสก์ท็อป โปรแกรม และวันที่ ภาษาที่มีลูกศรต้องดาวน์โหลดก่อน ส่วนแอปนี้ใช้ภาษาตาม Android</string>
+    <string name="language_restart">%1$s พร้อมแล้ว เซฟงานก่อน แล้วรีสตาร์ต Ubuntu เพื่อใช้ภาษานี้</string>
+    <string name="language_failed">ติดตั้งไม่ได้ แตะเพื่อลองอีกครั้ง %1$s</string>
+    <string name="language_download">ต้องดาวน์โหลดก่อน</string>
     <string name="customize">ปรับแต่ง</string>
     <string name="customize_about">เมาส์ ไอคอน และ GNOME extensions ของ Ubuntu</string>
     <string name="look_pointers">เมาส์</string>

@@ -1,9 +1,9 @@
 ---
 name: vmable-customize
-description: Changes how VMable's Ubuntu looks, with mouse pointers, icon themes and GNOME extensions from the app's Customize page, and undoes it again. Use when someone wants another pointer, other icons, a dock, window effects or other GNOME extensions in Ubuntu on their Android device.
+description: Changes how VMable's Ubuntu looks, with mouse pointers, icon themes and GNOME extensions from the app's Customize page, and undoes it again. Also changes the language of Ubuntu. Use when someone wants Ubuntu in another language, another pointer, other icons, a dock, window effects or other GNOME extensions in Ubuntu on their Android device.
 ---
 
-# Pointers, icons and GNOME extensions
+# Pointers, icons, GNOME extensions and language
 
 VMable must be installed and Ubuntu set up. If not, use `claude_auto_install.md`.
 
@@ -99,7 +99,17 @@ vmable-look update
 
 Names: `bibata-ice`, `bibata-classic`, `bibata-amber`, `macos`, `whitesur-pointer`, `phinger`, `breezex`, `catppuccin`, `fuchsia`; `colloid`, `papirus`, `whitesur`, `mactahoe`, `fluent`. Extensions go by the ID that `vmable-look` prints.
 
-## 4. If something goes wrong
+## 4. Ubuntu's language
+
+Ubuntu speaks English until another language is chosen. "Language" / "ภาษา" on the Ubuntu page has about 50.
+
+1. Ask which one, then tap it. An arrow beside a language means that it is downloaded first, from Ubuntu's archive. Thai is about 2 MB; Japanese is about 180 MB with its fonts and keyboard.
+2. The desktop shows it from its next start. If Ubuntu runs, the page has a card with a button to restart it. Let the person save their work, then ask before you tap it.
+3. VMable itself follows Android's language, not this one. Folders that exist already, such as Pictures, keep their names.
+
+In Ubuntu's Terminal, `vmable-apps languages` lists what is installed.
+
+## 5. If something goes wrong
 
 - **The desktop is odd or slow since an extension:** turn that one off on the page. This also works while Ubuntu is not running.
 - **An extension will not turn on:** it may not be ready for this version of GNOME. Restart Ubuntu once, after asking. If that does not help, remove it.

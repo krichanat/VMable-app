@@ -32,7 +32,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -160,8 +159,8 @@ class UbuntuSetup(private val app: VmableApp) {
     private fun unpack(iso: File, progress: (Float) -> Unit) = RandomAccessFile(iso, "r").use { f ->
         val disc = IsoImage(f.channel)
         fun layer(name: String) = disc.find("casper/minimal$name.squashfs")?.let { SquashFs(f.channel, it.start) }
-        // What Ubuntu's own installer copies: the system, and on top of it the choice of one language.
-        val layers = listOf(layer(""), layer("." + Locale.getDefault().language) ?: layer(".en")).map { it ?: throw IOException("Not the image of Ubuntu Desktop") }
+        // What Ubuntu's own installer copies: the system, and on top of it the choice of one language. Others come later (Languages.kt).
+        val layers = listOf(layer(""), layer(".en")).map { it ?: throw IOException("Not the image of Ubuntu Desktop") }
 
         val all = LinkedHashMap<String, Item>()
         for (layer in layers) for (e in layer.walk { it in LEFT_OUT }) {

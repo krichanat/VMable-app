@@ -66,7 +66,7 @@ constexpr float kFarthest = 200;
 constexpr float kArea = 0.15f;      // where it looks when it is told a point, of the picture's width and height: as CameraX does
 // The pictures that a photo is improved with: two thirds of a second. A photo is there before that has passed.
 constexpr size_t kRemembered = 20;
-constexpr float kRememberFrom = 1.95f;
+constexpr float kWide = 1.95f;       // below it a picture shows all that its pixels can hold
 // What programs get, and the camera's picture it is cut from when there is none of that shape (the middle, all of the longer
 // side that fits). Both corners of the cut are even: two lines and two columns share their colour.
 struct Size { uint32_t width, height; vc_shape shape; uint32_t fromWidth, fromHeight; };
@@ -509,12 +509,12 @@ bool glimpse(AImage *i, const Size &s, const align::Way &way, const look::Look *
 /** The last picture that a program got: its quarter turns, width and height. */
 std::atomic<uint64_t> gLast{0};
 
-/** The last pictures of the camera that is zoomed in, for the photo that is being made of one of them. */
+/** The last pictures of the camera, for the photo that is being made of one of them. */
 class Memory {
 public:
     std::atomic<bool> on{false};
 
-    void add(const uint8_t *from, const Size &s, int turn, float real) {
+    void add(const uint8_t *from, const Size &s, int turn, float real, bool wide) {
         std::shared_ptr<burst::Picture> p;
         {
             std::lock_guard lk(mu_);
@@ -524,7 +524,7 @@ public:
             }
         }
         if (!p) p = std::make_shared<burst::Picture>();
-        p->w = int(s.width), p->h = int(s.height), p->turn = turn, p->real = real;
+        p->w = int(s.width), p->h = int(s.height), p->turn = turn, p->real = real, p->wide = wide;
         p->at.assign(from, from + vc_bytes(s.width, s.height));
         std::lock_guard lk(mu_);
         all_.push_back(std::move(p));
@@ -1143,8 +1143,7 @@ private:
                 } else if (!waits && held_) drop();
                 const int display = turned_, turn = (kind_.sensor + (kind_.front ? display : 360 - display)) % 360 / 90;
                 gLast = uint64_t(turn) << 32 | open_.width << 16 | open_.height;
-                if (gMemory.on && !waits && zoom >= kRememberFrom) gMemory.add(b->at, open_, turn, float(kind_.pixels) * open_.width / open_.fromWidth / zoom * (tele_ ? kind_.tele : 1));
-                else if (gMemory.on && zoom < kRememberFrom) gMemory.clear();       // a photo from now on is none of those
+                if (gMemory.on && !waits) gMemory.add(b->at, open_, turn, float(kind_.pixels) * open_.width / open_.fromWidth / zoom * (tele_ ? kind_.tele : 1), zoom < kWide);
                 tell(VC_PICTURE, uint32_t(b - buffers_), vc_picture{uint32_t(turn), 0, nanos()});
             } else {
                 missed_++;

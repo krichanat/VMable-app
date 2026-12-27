@@ -36,6 +36,7 @@ struct Picture {
     std::vector<uint8_t> at;
     int turn = 0;               // quarter turns clockwise that make it upright
     float real = 0;             // how many of the sensor's pixels its width is made of
+    bool wide = false;      // not zoomed in, or hardly: it may be as sharp as its pixels allow
 };
 
 /** Lines of a picture, by several threads. Fast and slow cores work together, so each takes the next few when it is done. */
@@ -475,11 +476,10 @@ inline Found find(const std::vector<Picture> &all, const Plane &light) {      //
  * must be the same. So the network adds what lies between the pixels, and cannot turn a letter or a face into another.
  * [trust], for each pixel of the result: how much of the network's there is, 0..1.
  */
-inline Plane hold(const Plane &made, const Plane &seen, int realW, int realH, const Plane &trust) {
+inline Plane hold(const Plane &made, const Plane &seen, const Plane &truth, const Plane &trust) {
     const int w = seen.w, h = seen.h;
     Plane out = resize(made, w, h);
-    realW = std::min(realW, w), realH = std::min(realH, h);
-    const Plane truth = resize(seen, realW, realH);
+    const int realW = truth.w, realH = truth.h;
     for (int pass = 0; pass < 2; pass++) {
         Plane miss = resize(out, realW, realH);
         for (size_t i = 0; i < miss.at.size(); i++) miss.at[i] = truth.at[i] - miss.at[i];
@@ -488,6 +488,9 @@ inline Plane hold(const Plane &made, const Plane &seen, int realW, int realH, co
     }
     for (size_t i = 0; i < out.at.size(); i++) out.at[i] = std::clamp(seen.at[i] + trust.at[i] * (out.at[i] - seen.at[i]), 0.f, 1.f);
     return out;
+}
+inline Plane hold(const Plane &made, const Plane &seen, int realW, int realH, const Plane &trust) {
+    return hold(made, seen, resize(seen, std::min(realW, seen.w), std::min(realH, seen.h)), trust);
 }
 
 }  // namespace burst

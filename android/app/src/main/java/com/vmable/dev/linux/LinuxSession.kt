@@ -171,17 +171,11 @@ class LinuxSession(val context: Context, private val log: (String) -> Unit) {
 
     private fun command(): List<String> = listOf(
         "${context.applicationInfo.nativeLibraryDir}/libvmrun.so", "--root", root.path, "--cwd", "/home/ubuntu", "/usr/bin/env", "-i",
-        "HOME=/home/ubuntu", "USER=ubuntu", "LOGNAME=ubuntu", "SHELL=/bin/bash", "LANG=${language()}",
+        "HOME=/home/ubuntu", "USER=ubuntu", "LOGNAME=ubuntu", "SHELL=/bin/bash", "LANG=${(context.applicationContext as com.vmable.dev.VmableApp).languages.begin()}",
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin",
         "VMABLE_BRIGHTNESS=${brightnessNow(context)}", "VMABLE_CPU=${Chip.cpu()}", "VMABLE_GPU=${Chip.gpu()}", "VMABLE_DEVICE=${if (isPhone) "Phone" else "Tablet"}", "VMABLE_KMS_DEBUG=1",
         "/usr/bin/setsid", "/usr/local/bin/vmable-session",         // a session of its own, so that it can find all of it at the end
     )
-
-    private fun language(): String {
-        val l = java.util.Locale.getDefault()
-        val name = "${l.language}_${l.country}.utf8"
-        return if (File(root, "usr/lib/locale/$name").isDirectory) "${l.language}_${l.country}.UTF-8" else "C.UTF-8"
-    }
 
     // ---------------------------------------------------------------- services
 

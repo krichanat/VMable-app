@@ -12,6 +12,7 @@ import com.vmable.dev.engine.*
 import com.vmable.dev.linux.Apps
 import androidx.compose.ui.test.performScrollTo
 import com.vmable.dev.linux.Disks
+import com.vmable.dev.linux.Languages
 import com.vmable.dev.linux.LinuxSession
 import com.vmable.dev.linux.FocusPoint
 import com.vmable.dev.linux.PicturePlace
@@ -84,6 +85,20 @@ class Look(name: String, qualifiers: String) : Shots(name, qualifiers) {
         looks(Looks.Look.BIBATA_CLASSIC to Looks.Doing.Busy(0.4f), Looks.Look.BIBATA_AMBER to Looks.Doing.Waiting, Looks.Look.WHITESUR_POINTER to Looks.Doing.Failed("Could not resolve host: github.com")); shot("customize-pointers")
         tap(R.string.look_icons); looks(Looks.Look.PAPIRUS to Looks.Doing.Busy(null)); shot("customize-icons")
         tap(R.string.look_extensions); looks(); shot("customize-extensions")
+    }
+
+    @Test fun language() {
+        File(app.filesDir, "u/.vmable").mkdirs()
+        kotlinx.coroutines.runBlocking { app.repo.load() }
+        ActivityScenario.launch(MainActivity::class.java)
+        settle(); shot("language-home")
+        tap(R.string.language)
+        val state = flow<Languages.State>(app.languages, "_state")
+        state.value = Languages.State(setOf("en_US", "en_GB", "ja_JP"), used = "en_US"); shot("language")
+        state.value = state.value.copy(wanted = "th_TH", doing = Languages.Doing.Busy(0.4f)); shot("language-busy")
+        state.value = state.value.copy(doing = Languages.Doing.Failed("Could not resolve host: ports.ubuntu.com")); shot("language-failed")
+        app.controller.update { it.copy(vmId = "ubuntu", phase = VmPhase.RUNNING) }
+        state.value = Languages.State(setOf("en_US", "th_TH"), chosen = "th_TH", used = "en_US"); shot("language-restart")
     }
 
     @Test fun cards() {

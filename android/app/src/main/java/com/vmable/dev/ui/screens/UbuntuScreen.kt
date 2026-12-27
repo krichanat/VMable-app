@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.DeveloperBoard
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.SdStorage
@@ -71,6 +72,7 @@ import com.vmable.dev.engine.VmConfig
 import com.vmable.dev.engine.VmPhase
 import com.vmable.dev.engine.Why
 import com.vmable.dev.linux.Apps
+import com.vmable.dev.linux.Languages
 import com.vmable.dev.ui.components.PageHeader
 import com.vmable.dev.ui.components.StatTile
 import com.vmable.dev.ui.components.formatMb
@@ -79,7 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Where the home page can send the user. */
-enum class Go { APPS, CUSTOMIZE, STORAGE, TOUCH, PERFORMANCE }
+enum class Go { APPS, LANGUAGE, CUSTOMIZE, STORAGE, TOUCH, PERFORMANCE }
 
 /**
  * The first page: Ubuntu, which runs on Android's own kernel. Material 3's "supporting pane" layout: Ubuntu and what belongs to it
@@ -216,10 +218,12 @@ private fun Links(go: (Go) -> Unit, compact: Boolean) {
     val context = LocalContext.current
     val programs by app.apps.all.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { app.apps.look() } } }
+    val language by app.languages.state.collectAsStateWithLifecycle()
     val used by produceState<Long?>(null) { value = withContext(Dispatchers.IO) { runCatching { app.ubuntu.disk.used() }.getOrNull() } }
     val here = programs.count { it.value == Apps.State.Here }
     val links = listOfNotNull(
         Triple(Go.APPS, Icons.Outlined.Apps, R.string.apps_title) to if (programs.isEmpty()) "" else pluralStringResource(R.plurals.link_apps, here, here),
+        Triple(Go.LANGUAGE, Icons.Outlined.Language, R.string.language) to Languages.Language(language.wanted ?: language.chosen).name(),
         Triple(Go.CUSTOMIZE, Icons.Outlined.Palette, R.string.customize) to stringResource(R.string.customize_about),
         Triple(Go.STORAGE, Icons.Outlined.SdStorage, R.string.storage) to used?.let { stringResource(R.string.link_storage, Formatter.formatShortFileSize(context, it)) }.orEmpty(),
         Triple(Go.TOUCH, Icons.Outlined.TouchApp, R.string.gestures) to stringResource(R.string.gestures_about),

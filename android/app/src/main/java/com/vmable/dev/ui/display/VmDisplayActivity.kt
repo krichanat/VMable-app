@@ -28,6 +28,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.vmable.dev.VmableApp
 import com.vmable.dev.engine.Engine
@@ -177,6 +178,7 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
         }
         launch {
             val second = SecondScreen(this@VmDisplayActivity) { router.twoScreens = it; if (!it) captureFor(router.focus.value) }
+            launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { second.again() } }
             try { second.follow() } finally { second.end() }
         }
         launch { linux.screens.collect { runCatching { startActivity(it) } } }
