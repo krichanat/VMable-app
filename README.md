@@ -55,7 +55,7 @@ VMable คือแอป Android ที่เอา **Ubuntu Desktop 26.10 ต�
 | **Touch** | Right-click, drag, scroll wheel, Back and zoom with fingers, plus three-finger gestures. A real mouse works too |
 | **Keyboard** | Android's on-screen keyboard (any language, as text), GNOME's own one, or a real keyboard |
 | **Language** | Ubuntu speaks English at first. VMable has a list of about 50 languages for it, and downloads what the chosen one needs from Ubuntu's archive |
-| **Second screen** | A monitor that Android reports becomes a second GNOME screen |
+| **Second screen** | A monitor that Android reports becomes a second GNOME screen. The cast button in the desktop's toolbar opens Android's own page for wireless screens (Miracast) |
 | **Sound** | Speaker and microphone through PipeWire. GNOME's volume and Android's are the same |
 | **Cameras** | Front and back, up to 1080p at 30 fps, for GNOME Camera, Chrome and OBS. On GNOME Camera's picture: zoom buttons, a zoom ring, pinch, a tap for focus and light, a slide for brightness, a hold that locks both, smooth changes from lens to lens, and its shape (4:3 at first, 16:9, 21:9, 1:1; upright when the device is). Photos at every zoom from 0.6 times on can be made sharper by a network on the device, on its GPU or on a tried NPU (optional, downloaded). It zooms 10 times, further with a telephoto lens, and up to 200 times as an experiment; other lenses, if Android lets apps have them, are cameras of their own |
 | **Video chip** | Decoding for Chrome (H.264, VP9, AV1) and VLC (also HEVC). H.264 encoding for OBS and GNOME's screen recorder |
@@ -283,8 +283,12 @@ result. Left out are the kernel's modules and firmware, the boot files and snapd
 - A shared clipboard between Android and native Ubuntu.
 - `df` does not list the extra disks unless it is given their path.
 
-**Written, but not tried with the real thing:** turning the device by hand, a monitor on a cable, a physical printer, a USB stick
+**Written, but not tried with the real thing:** turning the device by hand, a wireless screen (Miracast), a physical printer, a USB stick
 or SSD, a pen.
+
+**Tried in part:** a monitor on a cable. GNOME sees it as a separate second screen, but behind it was a capture card that showed only
+black, so nobody has seen the picture yet.
+
 The replacements used so far were simulated displays, a printer simulator, and the device's own storage.
 
 ## VM mode

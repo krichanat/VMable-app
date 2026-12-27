@@ -27,6 +27,8 @@ navigation rail guidelines, breakpoints) and developer.android.com (Compose Mate
 - Panes: 2 panes at expanded/large, 1 at compact/medium. The first page is a "supporting pane" layout (the figures beside it,
   360 dp wide); Settings and Machines are list-detail; Apps, Customize and Storage are a "feed" (staggered grid of cards).
 - Desktop screen = immersive single pane without navigation; a small button opens a floating toolbar.
+- Its cast button is a plain icon button like the others, with the filled icon while a second screen is connected, and is left out where
+  Android has no page for casting ([cast button](https://developers.google.com/cast/docs/design_checklist/cast-button)).
 - Language is a page of Settings, and has a shortcut on the first page: a segmented list with radio buttons (one choice), the trailing icon says
   that a language is downloaded first.
 - Keep text 40–60 chars per line; large touch targets (≥48dp).

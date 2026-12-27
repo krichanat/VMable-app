@@ -41,6 +41,11 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
 
+    <!-- To know whether the device has a page for casting; without one the button is left out. -->
+    <queries>
+        <intent><action android:name="android.settings.CAST_SETTINGS" /></intent>
+    </queries>
+
     <application
         android:name=".VmableApp"
         android:allowBackup="false"

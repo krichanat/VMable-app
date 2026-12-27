@@ -159,6 +159,8 @@
     <string name="display_take_back">กลับไปควบคุมเครื่อง</string>
     <string name="display_fingers_taken">Android เอาท่าสามนิ้วนี้ไปใช้เอง เช่นแคปหน้าจอ ปิดได้ในการตั้งค่าของ Android</string>
     <string name="display_fingers_settings">การตั้งค่า</string>
+    <string name="display_cast">แคสไปจออื่น</string>
+    <string name="display_cast_on">แคส: จอที่สองต่ออยู่</string>
     <string name="display_exit">กลับไปที่ VMable</string>
 
     <!-- Pages, and words that several of them use. -->
