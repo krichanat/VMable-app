@@ -1,3 +1,5 @@
 /* See narrow.js. */
 #panel.vmable-narrow .panel-button { -natural-hpadding: 5px; -minimum-hpadding: 3px; }
 #panel.vmable-narrow .system-status-icon { padding: 0; margin: 0 1px; }
+/* See signal.js. */
+.vmable-signal { margin: 0 4px; }

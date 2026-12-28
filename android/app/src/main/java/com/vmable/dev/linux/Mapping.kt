@@ -28,8 +28,8 @@ class Mapping(private val linux: LinuxSession) : Service {
 
     /** The program whose window is in use. */
     val program = MutableStateFlow("")
-    /** "4G" or "5G" while Android is online with it, and more words about it (Networks.kt). */
-    val signal = MutableStateFlow("" to "")
+    /** The mobile network (Networks.kt). */
+    val signal = MutableStateFlow(Signal())
 
     override fun start(system: Bus, session: Bus) {
         bus = session
@@ -51,7 +51,7 @@ class Mapping(private val linux: LinuxSession) : Service {
                     tell("Show", "sba(ssb)", listOf(app.getString(R.string.mapping_tile), m.on, m.zones.map { listOf(it.id, it.name, it.on) }))
                 }
             }
-            launch { combine(signal, asked) { s, _ -> s }.collect { (what, more) -> tell("Signal", "ss", listOf(what, more)) } }
+            launch { combine(signal, asked) { s, _ -> s }.collect { tell("Signal", "ssaii", listOf(it.generation, it.words, it.bars, it.flow)) } }
         }
     }
 

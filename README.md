@@ -12,7 +12,7 @@ cameras, battery, Wi-Fi, Bluetooth, drives.
 The app can also run Windows and other systems in an emulated machine ([VM mode](#vm-mode)). That is much slower and is not
 being worked on at the moment.
 
-> **Status: experimental, version 0.1.15.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
+> **Status: experimental, version 0.1.16.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
 > [Devices](#devices) and [Known limits](#known-limits).
 
 [ภาษาไทย](#ภาษาไทย) · [What works](#what-works) · [Install](#install) · [How it works](#how-it-works) ·
@@ -193,8 +193,7 @@ switch off what you do not want there. The switch is also in Ubuntu's quick sett
 
 ### Mobile data
 
-When the device is online with mobile data, Ubuntu shows signal bars with 4G or 5G beside them. Quick settings add the strength in dBm and, where the modem tells
-it and VMable may use the location, about how far away the mast is.
+Ubuntu's top bar draws the signal the way ColorOS does: bars for the first SIM, dots under them for the second, and, when the device is not on Wi-Fi, 5G+, 5G, 4G, 3G or 2G over two arrows for data. The operator's name stands under Mobile in the quick settings, and the menu there adds the strength in dBm and, where the modem tells it and VMable may use the location, about how far away the mast is.
 
 ## How it works
 

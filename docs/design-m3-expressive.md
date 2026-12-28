@@ -1,6 +1,6 @@
 # VMable: design notes (Material 3 Expressive)
 
-Updated on 2026-12-28 for version 0.1.15. Sources read on 2026-11-29: m3.material.io (Expressive blog, motion physics, corner-radius scale,
+Updated on 2026-12-28 for version 0.1.16. Sources read on 2026-11-29: m3.material.io (Expressive blog, motion physics, corner-radius scale,
 navigation rail guidelines, breakpoints) and developer.android.com (Compose Material3 1.5.0 notes/API).
 
 ## Rules for this app (Material 3 Expressive ONLY)

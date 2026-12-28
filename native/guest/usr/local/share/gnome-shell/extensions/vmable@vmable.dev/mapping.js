@@ -2,7 +2,7 @@
  * The touchpad's zones (the app's end is Mapping.kt): their switch among GNOME's quick settings, which program is in use, and what a
  * zone can do that no key does. Nothing here shows anything on the screen besides what was asked for: volume and brightness change
  * without GNOME's bubble.
- * Also here, as it hangs on the same bar: "4G" or "5G" beside the bars of the mobile network (Networks.kt).
+ * Also here, as it hangs on the same bar: where the mobile network's signal (signal.js) goes.
  */
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -21,12 +21,14 @@ import {getInputSourceManager} from 'resource:///org/gnome/shell/ui/status/keybo
 import {getMixerControl} from 'resource:///org/gnome/shell/ui/status/volume.js';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 
+import {Signal} from './signal.js';
+
 const PATH = '/com/vmable/Mapping';
 const MAPPING = `<node><interface name="com.vmable.Mapping">
   <method name="Show"><arg type="s" direction="in"/><arg type="b" direction="in"/><arg type="a(ssb)" direction="in"/></method>
   <method name="Run"><arg type="s" direction="in"/></method>
   <method name="Slide"><arg type="s" direction="in"/><arg type="d" direction="in"/></method>
-  <method name="Signal"><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
+  <method name="Signal"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="ai" direction="in"/><arg type="i" direction="in"/></method>
 </interface></node>`;
 const WM = 'org.gnome.desktop.wm.keybindings';
 const SHELL = 'org.gnome.shell.keybindings';
@@ -88,7 +90,7 @@ export class Mapping {
     ShowAsync([title, on, zones], call) { this.#answer(call, () => this.#show(title, on, zones)); }
     RunAsync([what], call) { this.#answer(call, () => this.#run(what)); }
     SlideAsync([what, by], call) { this.#answer(call, () => this.#slide(what, by)); }
-    SignalAsync([what, more], call) { this.#answer(call, () => this.#mobile(what, more)); }
+    SignalAsync([what, more, bars, flow], call) { this.#answer(call, () => this.#mobile(what, more, bars, flow)); }
 
     async #answer(call, what) {
         try {
@@ -119,17 +121,22 @@ export class Mapping {
         zones.forEach(([, name, state], i) => { this._items[i].label.text = name; this._items[i].setToggleState(state); this._items[i].setSensitive(on); });
     }
 
-    /** The bars are GNOME's own. */
-    #mobile(what, more) {
+    /** Instead of GNOME's own bars, which are there only while the device is online with them. */
+    #mobile(what, more, bars, flow) {
         const network = Main.panel.statusArea.quickSettings._network;
         if (!network) return;
         if (!this._signal) {
-            this._signal = new St.Label({y_align: Clutter.ActorAlign.CENTER, style_class: 'vmable-signal'});
-            network.insert_child_above(this._signal, network._primaryIndicator);
+            this._signal = new Signal({y_align: Clutter.ActorAlign.CENTER, style_class: 'vmable-signal'});
+            network.insert_child_below(this._signal, network._primaryIndicator);
+            const own = network._primaryIndicator;
+            const hide = () => { if (this._signal.visible && own.icon_name?.startsWith('network-cellular')) own.visible = false; };
+            own.connectObject('notify::visible', hide, 'notify::icon-name', hide, this._signal);
         }
-        this._signal.text = what;
-        this._signal.visible = what !== '';
-        if (network._modemToggle) network._modemToggle.subtitle = more || null;
+        this._signal.show_signal(what, bars, flow);
+        network._primaryIndicator.notify('icon-name');
+        network._syncIndicatorsVisible();
+        // Under "Mobile" itself GNOME writes the operator, as it does with the name of a Wi-Fi.
+        network._modemToggle?.menu.setHeader('network-cellular-symbolic', _('Mobile Connections'), more || null);
     }
 
     #slide(what, by) {

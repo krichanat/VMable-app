@@ -1,5 +1,6 @@
 package com.vmable.dev.linux
 
+import android.telephony.SubscriptionManager
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
@@ -52,7 +53,8 @@ class Networks(private val linux: LinuxSession) : Service {
     private val accessPoints = LinkedHashMap<String, String>()      // BSSID -> object path
     private var joining: Link? = null                               // chosen in GNOME, not there yet
     private var bssid: String? = null
-    private var mobile: Mobile? = null
+    private var sims = emptyList<Mobile>()
+    private val mobile get() = SubscriptionManager.getActiveDataSubscriptionId().let { id -> sims.find { it.sim == id } } ?: sims.firstOrNull()
 
     override fun start(system: Bus, session: Bus) {
         bus = system
@@ -74,7 +76,7 @@ class Networks(private val linux: LinuxSession) : Service {
         system.own(NM)
         system.own(MM)
 
-        linux.handler.post { showRadio(); showAccessPoints() }
+        linux.handler.post { lookForSims(); showRadio(); showAccessPoints() }
         for (t in listOf(TRANSPORT_WIFI, TRANSPORT_ETHERNET, TRANSPORT_CELLULAR)) {
             val c = Callback(t).also { callbacks += it }
             val request = NetworkRequest.Builder().addTransportType(t).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -85,6 +87,8 @@ class Networks(private val linux: LinuxSession) : Service {
         context.registerReceiver(receiver, IntentFilter().apply {
             addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(SIM_STATE)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
         }, null, linux.handler)
         scan()
     }
@@ -92,7 +96,7 @@ class Networks(private val linux: LinuxSession) : Service {
     override fun stop() {
         for (c in callbacks + defaults) runCatching { connectivity.unregisterNetworkCallback(c) }
         runCatching { context.unregisterReceiver(receiver) }
-        mobile?.end()
+        sims.forEach(Mobile::end)
     }
 
     /** The user answered Android's permission question. */
@@ -127,13 +131,15 @@ class Networks(private val linux: LinuxSession) : Service {
         override fun onLost(n: Network) { if (default == n) default = null; showState() }
     }
     private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { showRadio(); showAccessPoints() }
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action == SIM_STATE) lookForSims()
+            showSignal(); showRadio(); showAccessPoints()
+        }
     }
 
     private fun add(n: Network, transport: Int): Link {
         val device = when (transport) { TRANSPORT_WIFI -> WIFI; TRANSPORT_ETHERNET -> WIRED; else -> MOBILE }
         if (transport != TRANSPORT_WIFI) device(device, if (transport == TRANSPORT_CELLULAR) 8 else 1, connectivity.getLinkProperties(n)?.interfaceName ?: "eth0")
-        if (transport == TRANSPORT_CELLULAR && mobile == null) mobile = Mobile(linux, ::showMobile).also { it.begin() }
         joining?.takeIf { it.device == device }?.let(::dropJoining)
         val link = Link(transport, device, ++numbers)
         links[n] = link
@@ -150,7 +156,6 @@ class Networks(private val linux: LinuxSession) : Service {
             showAccessPoints()
         } else {
             bus.unexport(link.device)
-            if (links.values.none { it.transport == TRANSPORT_CELLULAR }) { mobile?.end(); mobile = null }
         }
         showState()
     }
@@ -175,17 +180,30 @@ class Networks(private val linux: LinuxSession) : Service {
         showState()
     }
 
+    private fun lookForSims() {
+        val now = runCatching { Mobile.sims(context) }.getOrDefault(emptyList())
+        if (now == sims.map { it.sim }) return
+        sims.forEach(Mobile::end)
+        sims = now.map { Mobile(linux, it, ::showMobile) }.onEach(Mobile::begin)
+        showSignal()
+    }
+
     private fun showMobile(m: Mobile) {
-        val technology = when (m.generation) { "5G" -> 0x8000; "4G" -> 0x4000; "3G" -> 0x20; "2G" -> 0x2; else -> 0 }
+        if (m != mobile) return showSignal()
+        val technology = when (m.generation) { "5G", "5G+" -> 0x8000; "4G" -> 0x4000; "3G" -> 0x20; "2G" -> 0x2; else -> 0 }
         bus.update(MODEM, "$MM.Modem", "SignalQuality" to listOf(m.quality, true), "AccessTechnologies" to technology)
         bus.update(MODEM, "$MM.Modem.Modem3gpp", "OperatorName" to m.operator, "OperatorCode" to m.operatorCode)
         showSignal()
     }
 
-    /** "4G" beside the bars, while they are what the bar shows. */
+    /** The bars of every SIM; more words only while Ubuntu is online that way. */
     private fun showSignal() {
-        val m = mobile?.takeIf { links[default]?.transport == TRANSPORT_CELLULAR }
-        linux.mapping.signal.value = m?.generation.orEmpty() to m?.words.orEmpty()
+        val m = mobile
+        val off = m == null || Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+        linux.mapping.signal.value = if (off) Signal()
+            else links[default]?.transport.let { by ->
+                Signal(if (by == null || by == TRANSPORT_CELLULAR) m.generation else "", if (by == TRANSPORT_CELLULAR) m.words else "", sims.take(2).map { it.bars }, m.flow)
+            }
     }
 
     private fun showAddresses(link: Link, p: LinkProperties) {
@@ -608,6 +626,7 @@ class Networks(private val linux: LinuxSession) : Service {
         const val MODEM = "/org/freedesktop/ModemManager1/Modem/0"
         const val WIFI = "$ROOT/Devices/1"
         const val WIRED = "$ROOT/Devices/2"
+        const val SIM_STATE = "android.intent.action.SIM_STATE_CHANGED"
         const val MOBILE = "$ROOT/Devices/3"
         const val UNNAMED = "02:00:00:00:00:01"     // the access point we are on, when Android does not say which
         const val ACTIVATING = 50
