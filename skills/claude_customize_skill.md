@@ -53,9 +53,9 @@ All of it comes from its maker, in the newest version: themes from GitHub, exten
 |---|---|
 | Dash to Dock | A dock with their apps that is always there |
 | Advanced Media Controller | Music controls in the top bar, also for music that plays in Android. Opening the lyrics sends the song's title and artist to lrclib.net |
-| GSConnect | Connects a phone that has the KDE Connect app, over the same Wi-Fi: files, messages, notifications. For this device itself VMable does that already |
+| GSConnect | Connects a phone that has the KDE Connect app, over the same Wi-Fi: files, messages, notifications. For this device itself VMable does that already. Has a bug that VMable can fix, see section 2 |
 | Clipboard Indicator | Keeps what was copied, in the top bar. A copied password may end up there too |
-| Coverflow Alt-Tab | Alt+Tab leafs through windows in 3D |
+| Coverflow Alt-Tab | Alt+Tab leafs through windows in 3D. Has bugs that VMable can fix, see section 2 |
 | ddterm | A terminal that drops down from the top |
 | Add to Desktop | Shortcuts of apps on the desktop |
 | User Themes | Themes for GNOME's own bar and menus |
@@ -80,7 +80,9 @@ The last three extensions in the table make the GPU do more. On a device that is
 5. Extensions have a switch, "Turned on" / "เปิดใช้". Add one, let the person try it, then the next. Then it is clear which one caused a problem.
 6. Ask whether "Update automatically" / "อัปเดตอัตโนมัติ" should be on: once a day on Wi-Fi, when VMable is opened.
 
-"A newer version is ready. Ubuntu uses it from its next start" / "มีรุ่นใหม่พร้อมแล้ว Ubuntu จะใช้ตั้งแต่เปิดครั้งหน้า" is no error.
+**Coverflow Alt-Tab and GSConnect: fix them without being asked.** In Coverflow's own version a short press of Alt+Tab does nothing, and with two windows open one of them disappears. GSConnect's menu goes past the edge of the screen when two devices are connected. When one of them is installed, now or since earlier, tap "Fix" / "แก้บั๊ก" on its card, check that the card says "Fixed" / "แก้บั๊กแล้ว", and tell the person. Newer versions are then fixed by themselves when VMable updates them. If neither the button nor "Fixed" is there, this version has other code: leave it.
+
+"A new version is ready. Ubuntu uses it from its next start" / "มีรุ่นใหม่พร้อมแล้ว Ubuntu จะใช้ตั้งแต่เปิดครั้งหน้า" is no error.
 
 The bin on a card removes the theme or extension. If it was in use, Ubuntu's own comes back.
 
@@ -95,6 +97,7 @@ vmable-look use colloid                      # one that is here
 vmable-look use pointer                      # Ubuntu's own pointer; "icons" for the icons
 vmable-look get dash-to-dock@micxgx.gmail.com
 vmable-look off dash-to-dock@micxgx.gmail.com
+vmable-look fix CoverflowAltTab@palatis.blogspot.com
 vmable-look remove papirus
 vmable-look update
 ```

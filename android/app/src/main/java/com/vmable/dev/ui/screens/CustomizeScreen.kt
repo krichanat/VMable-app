@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -158,30 +159,34 @@ private fun LookCard(l: Look, s: Looks.State) {
             !s.known -> Unit
             doing == Looks.Doing.Waiting -> Text(stringResource(R.string.apps_waiting), style = MaterialTheme.typography.labelLarge)
             doing is Looks.Doing.Busy -> if (doing.part == null) LinearWavyProgressIndicator(Modifier.fillMaxWidth()) else LinearWavyProgressIndicator({ doing.part }, Modifier.fillMaxWidth())
-            else -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    when {
-                        version == null -> {
-                            val what = stringResource(R.string.apps_install, l.title)
-                            FilledTonalButton({ looks.get(l) }, shapes = ButtonDefaults.shapes(), modifier = Modifier.semantics { contentDescription = what }) {
-                                Icon(Icons.Filled.Download, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                                Text(if (extension) stringResource(R.string.look_get) else stringResource(R.string.apps_get, Formatter.formatShortFileSize(context, l.size)))
+            else -> {
+                if (l in s.broken) Fix(l) { looks.fix(l) }
+                else if (l in s.fixed) Done(R.string.look_fixed)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        when {
+                            version == null -> {
+                                val what = stringResource(R.string.apps_install, l.title)
+                                FilledTonalButton({ looks.get(l) }, shapes = ButtonDefaults.shapes(), modifier = Modifier.semantics { contentDescription = what }) {
+                                    Icon(Icons.Filled.Download, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                                    Text(if (extension) stringResource(R.string.look_get) else stringResource(R.string.apps_get, Formatter.formatShortFileSize(context, l.size)))
+                                }
                             }
+                            extension -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                val what = stringResource(R.string.look_on)
+                                Switch(l in s.on, { looks.switch(l, it) }, Modifier.semantics { contentDescription = "$what ${l.title}" })
+                                Spacer(Modifier.width(12.dp))
+                                Text(what, style = MaterialTheme.typography.labelLarge)
+                            }
+                            s.using[l.kind] == l.id -> InUse()
+                            else -> Use(l.title) { looks.use(l) }
                         }
-                        extension -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            val what = stringResource(R.string.look_on)
-                            Switch(l in s.on, { looks.switch(l, it) }, Modifier.semantics { contentDescription = "$what ${l.title}" })
-                            Spacer(Modifier.width(12.dp))
-                            Text(what, style = MaterialTheme.typography.labelLarge)
-                        }
-                        s.using[l.kind] == l.id -> InUse()
-                        else -> Use(l.title) { looks.use(l) }
                     }
+                    if (extension) IconButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("${ExtensionPictures.SITE}/extension/${l.page}/"))) }) {
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, stringResource(R.string.look_page, l.title))
+                    }
+                    if (version != null) IconButton({ looks.remove(l) }) { Icon(Icons.Filled.Delete, stringResource(R.string.look_remove, l.title)) }
                 }
-                if (extension) IconButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("${ExtensionPictures.SITE}/extension/${l.page}/"))) }) {
-                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, stringResource(R.string.look_page, l.title))
-                }
-                if (version != null) IconButton({ looks.remove(l) }) { Icon(Icons.Filled.Delete, stringResource(R.string.look_remove, l.title)) }
             }
         }
     }
@@ -214,11 +219,26 @@ private fun Use(title: String, run: () -> Unit) {
     FilledTonalButton(run, shapes = ButtonDefaults.shapes(), modifier = Modifier.semantics { contentDescription = "$what $title" }) { Text(what) }
 }
 
+/** For an extension with bugs that its maker has not mended yet: which, and the button that mends them. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun InUse() = Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun Fix(l: Look, run: () -> Unit) {
+    val what = stringResource(R.string.look_fix)
+    Text(stringResource(l.bugs), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    FilledTonalButton(run, shapes = ButtonDefaults.shapes(), modifier = Modifier.semantics { contentDescription = "$what ${l.title}" }) {
+        Icon(Icons.Filled.Build, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+        Text(what)
+    }
+}
+
+@Composable
+private fun InUse() = Done(R.string.look_in_use)
+
+@Composable
+private fun Done(what: Int) = Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
     Icon(Icons.Filled.Check, null, Modifier.size(ButtonDefaults.IconSize), MaterialTheme.colorScheme.primary)
     Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-    Text(stringResource(R.string.look_in_use), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+    Text(stringResource(what), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 }
 
 @Composable

@@ -5,9 +5,11 @@ Each comes from the people who make it, in its newest version: themes from their
 extensions.gnome.org in the version for this GNOME. The app follows the lines that start with "@".
 
   vmable-look                      what is here:   @here bibata-ice v2.0.7   @using pointer bibata-ice   @on dash-to-dock@…   @later ID
+                                   @fix UUID: it has bugs that "fix" mends   @fixed UUID: they are mended
   vmable-look get ID...            installs, and puts in use:   @item ID   @progress 42   @done ID, or @failed ID why
   vmable-look use ID               a theme that is here; "pointer" or "icons" alone: Ubuntu's own again
   vmable-look on|off UUID          an extension that is here
+  vmable-look fix UUID             mends known bugs in an extension that is here (FIXES). Newer versions are then mended too
   vmable-look remove ID            deletes it; if it was in use, Ubuntu's own comes back
   vmable-look update               the newest version of all that is here:   @updated ID version   @later ID (when Ubuntu starts next)
 """
@@ -48,6 +50,116 @@ THEMES = {
     "mactahoe": Theme("icons", "vinceliuice/MacTahoe-icon-theme", "MacTahoe", "MacTahoe-light", "MacTahoe-dark", installer=["-d"]),
     "fluent": Theme("icons", "vinceliuice/Fluent-icon-theme", "Fluent", "Fluent-light", "Fluent-dark", installer=["-d"],
                     shared=(".Fluent-base", ".Fluent-light-base", ".Fluent-dark-base")),
+}
+
+# Bugs in extensions that their makers have not mended yet: for each file, what is there and what it should be. If one of an extension's
+# pieces is not found exactly like this, once, nothing in it is changed, so a version with other code is never damaged.
+COVERFLOW, GSCONNECT = "CoverflowAltTab@palatis.blogspot.com", "gsconnect@andyholmes.github.io"
+FIXES = {
+    COVERFLOW: [
+        # A short Alt+Tab, over before the windows are drawn, did not change to the other window.
+        ("switcher.js", """
+        } else {
+            this.destroy();
+        }
+""", """
+        } else {
+            // No closing animation runs when the switcher was never shown
+            // (quick Alt+Tab) or for sub-switchers. Activate the selection
+            // directly instead of waiting for an animation completion callback.
+            if (reason === CloseReason.ACTIVATE_SELECTED && this._currentIndex >= 0) {
+                const win = this._windows[this._currentIndex];
+                if (win) {
+                    this._manager.activateSelectedWindow(win);
+                }
+            }
+            this.destroy();
+        }
+"""),
+        # "Show desktop" has no window to change to. With the piece above it would open one again.
+        ("switcher.js", """
+        }
+        this.animateClosed(CloseReason.ACTIVATE_SELECTED);
+        this._activateWithoutSelection();
+""", """
+        }
+        this._activateWithoutSelection();
+"""),
+        # Of two windows, the second was put in the middle, where the first hides it.
+        ("coverflowSwitcher.js", """
+                if (this._previews.length === 2 && idx >= 1) {
+                    this._animatePreviewToMid(preview, idx, this._settings.animation_time);
+                } else {
+                    let final_angle = -side_angle + this._getPerspectiveCorrectionAngle(1);
+                    let progress = idx - pivot_index < 1 ? idx - pivot_index : 1;
+                    let center_offset = (this._xOffsetLeft + this._xOffsetRight) / 2;
+                    let xOffset = center_offset + preview.width / 2 + progress * 
+                        (this._xOffsetRight - center_offset - preview.width / 2);
+                    this._animatePreviewToSide(preview, idx, xOffset, {
+                        rotation_angle_y: progress * final_angle,
+                        time: this.gestureInProgress ? 0 : animation_time,
+                        transition: 'userChoice',
+                    });
+                }
+""", """
+                // Also with only two windows: the second goes to the side. In the middle it would be hidden behind the first.
+                let final_angle = -side_angle + this._getPerspectiveCorrectionAngle(1);
+                let progress = idx - pivot_index < 1 ? idx - pivot_index : 1;
+                let center_offset = (this._xOffsetLeft + this._xOffsetRight) / 2;
+                let xOffset = center_offset + preview.width / 2 + progress * 
+                    (this._xOffsetRight - center_offset - preview.width / 2);
+                this._animatePreviewToSide(preview, idx, xOffset, {
+                    rotation_angle_y: progress * final_angle,
+                    time: this.gestureInProgress ? 0 : animation_time,
+                    transition: 'userChoice',
+                });
+"""),
+    ],
+    GSCONNECT: [
+        # Every action of every device stands in one list. With two devices it went past the bottom of the screen, out of reach.
+        ("extension.js", """
+import GObject from 'gi://GObject';
+
+import * as Main""", """
+import GObject from 'gi://GObject';
+import St from 'gi://St';
+
+import * as Main"""),
+        ("extension.js", """
+        this.menu.addMenuItem(this.deviceSection);
+""", """
+        this.menu.addMenuItem(this.deviceSection);
+
+        // The devices scroll when there is no room for all of them, as GNOME's own submenus do.
+        const devices = this.deviceSection.actor;
+        const scroller = new St.ScrollView({
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+        });
+        scroller._delegate = this.deviceSection;
+        this.menu.box.replace_child(devices, scroller);
+        scroller.set_child(devices);
+        devices.bind_property('visible', scroller, 'visible',
+            GObject.BindingFlags.SYNC_CREATE);
+        this.menu.connect('open-state-changed', (_menu, open) => {
+            if (!open)
+                return;
+            const bottom = actor =>
+                actor.get_transformed_position()[1] + actor.get_transformed_size()[1];
+            const area = Main.layoutManager.getWorkAreaForMonitor(
+                Main.layoutManager.primaryIndex);
+            // What stands below this tile, and the rest of this menu
+            const below = bottom(QuickSettingsMenu.menu._boxPointer) - bottom(this) -
+                QuickSettingsMenu.menu._overlay.height;
+            scroller.style = null;
+            const rest = this.menu.box.get_preferred_height(-1)[1] -
+                scroller.get_preferred_height(-1)[1];
+            const room = area.y + area.height - bottom(this) - Math.max(below, 0) - rest;
+            const {scaleFactor} = St.ThemeContext.get_for_stage(global.stage);
+            scroller.style = `max-height: ${Math.max(Math.floor(room / scaleFactor), 120)}px;`;
+        });
+"""),
+    ],
 }
 
 
@@ -260,10 +372,57 @@ def offered(uuid):
     return int(info["version"]), urllib.parse.urljoin(SITE, info["download_url"])
 
 
+def newest_here(uuid):
+    """The folder that GNOME uses from its next start."""
+    return DATA / "gnome-shell" / ("extension-updates" if metadata(uuid, "extension-updates") else "extensions") / uuid
+
+
+def bugs(uuid):
+    """"fix": some of its known bugs are there and can be mended; "fixed": all are mended; None: neither, or none are known."""
+    if uuid not in FIXES or not metadata(uuid):
+        return None
+    texts = [((newest_here(uuid) / file).read_text(), old, new) for file, old, new in FIXES[uuid]]
+    if all(new in t for t, old, new in texts):
+        return "fixed"
+    return "fix" if all(new in t or t.count(old) == 1 for t, old, new in texts) else None
+
+
+def mend(folder, uuid):
+    """All the pieces or none."""
+    texts = {file: (folder / file).read_text() for file, old, new in FIXES[uuid]}
+    for file, old, new in FIXES[uuid]:
+        if new in texts[file]:
+            continue
+        if texts[file].count(old) != 1:
+            raise ValueError("this version has other code, so the fix does not fit")
+        texts[file] = texts[file].replace(old, new)
+    for file, text in texts.items():
+        (part := folder / (file + ".part")).write_text(text)
+        part.replace(folder / file)
+
+
+def fix(uuid):
+    if uuid not in FIXES or not metadata(uuid):
+        raise ValueError("there is nothing to fix")
+    if bugs(uuid) == "fixed":
+        return
+    here = newest_here(uuid)
+    if here.parent.name == "extensions" and desktop_runs():             # GNOME has it in use: the mended one goes where updates wait
+        to = DATA / "gnome-shell/extension-updates" / uuid
+        to.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".vmable-", dir=DATA) as tmp:
+            shutil.copytree(here, copy := Path(tmp) / "files", symlinks=True)
+            mend(copy, uuid)
+            swap(copy, to)
+    else:
+        mend(here, uuid)
+
+
 def get_extension(uuid, found=None):
     """Into the place from where GNOME takes updates when it starts, if it has the old one in use now."""
     version, url = found or offered(uuid)
     later = metadata(uuid) is not None and desktop_runs()
+    mended = bugs(uuid) == "fixed"
     EXTENSIONS.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".vmable-", dir=DATA) as tmp:
         tmp = Path(tmp)
@@ -272,6 +431,11 @@ def get_extension(uuid, found=None):
         unpack(tmp / "archive", files)
         if json.loads((files / "metadata.json").read_text())["uuid"] != uuid:
             raise ValueError("this is another extension")
+        if mended:
+            try:
+                mend(files, uuid)
+            except ValueError as e:                                     # perhaps the maker has mended it
+                print(e)
         if (files / "schemas").is_dir():
             subprocess.run(["glib-compile-schemas", "--strict", str(files / "schemas")], check=True)
         to = DATA / "gnome-shell/extension-updates" / uuid if later else EXTENSIONS / uuid
@@ -332,6 +496,8 @@ def state():
                 say("on", d.name)
             if metadata(d.name, "extension-updates"):
                 say("later", d.name)
+            if how := bugs(d.name):
+                say(how, d.name)
 
 
 def get(id):
@@ -398,6 +564,7 @@ def main(what="", *ids):
             if what == "get": get(id)
             elif what == "use": plain(id) if id in KEYS else use(id)
             elif what in ("on", "off"): switch(id, what == "on")
+            elif what == "fix": fix(id)
             elif what == "remove": remove_theme(id) if id in THEMES else remove_extension(id)
             else: sys.exit(f"{what}: unknown")
             say("done", id)

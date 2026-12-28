@@ -1218,7 +1218,7 @@ static struct bits input_bits(int dev, int ev)
         on(&s, EV_KEY, EV_KEY);
         if (dev == VK_KEYBOARD) { on(&s, EV_MSC, EV_MSC); on(&s, EV_LED, EV_LED); on(&s, EV_REP, EV_REP); }
         if (dev == VK_MOUSE || dev == VK_POINTER) on(&s, EV_REL, EV_REL);
-        if (dev == VK_TOUCH || dev == VK_POINTER || dev == VK_TOUCHPAD) on(&s, EV_ABS, EV_ABS);
+        if (dev == VK_TOUCH || dev == VK_POINTER || dev == VK_TOUCHPAD || dev == VK_PEN) on(&s, EV_ABS, EV_ABS);
         break;
     case EV_KEY:
         if (dev == VK_KEYBOARD) on(&s, KEY_ESC, KEY_MICMUTE);
@@ -1229,6 +1229,10 @@ static struct bits input_bits(int dev, int ev)
             on(&s, BTN_TOOL_FINGER, BTN_TOOL_FINGER);
             on(&s, BTN_TOOL_QUINTTAP, BTN_TOOL_QUINTTAP);
             on(&s, BTN_TOOL_DOUBLETAP, BTN_TOOL_QUADTAP);
+        }
+        else if (dev == VK_PEN) {
+            on(&s, BTN_TOOL_PEN, BTN_TOOL_RUBBER);
+            on(&s, BTN_TOUCH, BTN_STYLUS2);     /* the tip and two buttons */
         }
         else if (dev != VK_TABLET_MODE) on(&s, BTN_LEFT, BTN_TASK);
         break;
@@ -1241,7 +1245,8 @@ static struct bits input_bits(int dev, int ev)
         }
         break;
     case EV_ABS:
-        if (dev == VK_TOUCH || dev == VK_POINTER || dev == VK_TOUCHPAD) on(&s, ABS_X, ABS_Y);
+        if (dev == VK_TOUCH || dev == VK_POINTER || dev == VK_TOUCHPAD || dev == VK_PEN) on(&s, ABS_X, ABS_Y);
+        if (dev == VK_PEN) { on(&s, ABS_PRESSURE, ABS_PRESSURE); on(&s, ABS_TILT_X, ABS_TILT_Y); }
         if (dev == VK_TOUCH) on(&s, ABS_MT_TOOL_TYPE, ABS_MT_TOOL_TYPE);
         if (dev == VK_TOUCH || dev == VK_TOUCHPAD) {
             on(&s, ABS_MT_SLOT, ABS_MT_SLOT);
@@ -1258,7 +1263,7 @@ static struct bits input_bits(int dev, int ev)
 
 static const char *const input_names[VK_INPUTS] = {
     "VMable Keyboard", "VMable Mouse", "VMable Touch Screen", "VMable Pointer", "VMable Tablet Mode",
-    "VMable Touchpad"
+    "VMable Touchpad", "VMable Pen"
 };
 
 static int put(void *arg, unsigned size, const void *src, size_t n)
@@ -1281,6 +1286,12 @@ static int get_abs(int dev, int axis, struct input_absinfo *a)
         a->maximum = 65535;
     } else if (axis == ABS_MT_TOOL_TYPE) {
         a->maximum = MT_TOOL_PALM;              /* a finger that turns into a palm is a touch taken back */
+    } else if (axis == ABS_PRESSURE) {
+        a->maximum = VK_PEN_PRESSURE;
+    } else if (axis == ABS_TILT_X || axis == ABS_TILT_Y) {
+        a->minimum = -VK_PEN_TILT;
+        a->maximum = VK_PEN_TILT;
+        a->resolution = 57;                     /* units per radian: these are degrees */
     } else if (dev == VK_TOUCHPAD) {
         a->maximum = axis == ABS_X || axis == ABS_MT_POSITION_X ? VK_PAD_W : VK_PAD_H;
         a->resolution = 100;
@@ -1313,7 +1324,7 @@ static int input_ioctl(int fd, int dev, unsigned req, void *arg)
     if (nr == _IOC_NR(EVIOCGPHYS(0)) || nr == _IOC_NR(EVIOCGUNIQ(0))) return -ENOENT;
     if (nr == _IOC_NR(EVIOCGPROP(0))) {
         uint8_t p[INPUT_PROP_MAX / 8 + 1] = {0};
-        if (dev == VK_TOUCH) p[INPUT_PROP_DIRECT / 8] |= 1 << INPUT_PROP_DIRECT % 8;
+        if (dev == VK_TOUCH || dev == VK_PEN) p[INPUT_PROP_DIRECT / 8] |= 1 << INPUT_PROP_DIRECT % 8;
         if (dev == VK_TOUCHPAD) p[0] |= 1 << INPUT_PROP_POINTER | 1 << INPUT_PROP_BUTTONPAD;
         return put(arg, size, p, sizeof p);
     }

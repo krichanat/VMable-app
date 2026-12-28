@@ -63,9 +63,10 @@ class VmService : LifecycleService() {
         val log = File(controller.repo.runDir(vm.id), "session.log")
         var linux: LinuxSession
         var result: Result<Int>
+        var loginPage = false
         do {
             log.writeText("==== ${java.util.Date()} ====\n")
-            linux = LinuxSession(this) { log.appendText("$it\n") }
+            linux = LinuxSession(this, loginPage) { log.appendText("$it\n") }
             app.reports.started(vm.name, listOf(log) + linux.logs)
             LinuxSession.current.value = linux
             result = withContext(Dispatchers.IO) {
@@ -79,6 +80,7 @@ class VmService : LifecycleService() {
             }
             LinuxSession.current.value = null
             controller.process = null
+            loginPage = linux.loggedOut
         } while (linux.restart)
         ended(vm, linux.ordered, result.getOrNull(), result.exceptionOrNull())
     }

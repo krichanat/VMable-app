@@ -56,7 +56,13 @@ class Apps(private val app: VmableApp) {
         /** The first half of [part] is the download. */
         data class Busy(val part: Float?) : State
         data class Failed(val why: String) : State
+        /** To be removed, or that is going on. */
+        data object Going : State
+        /** It should have been removed, and is still there. */
+        data class Stays(val why: String) : State
     }
+    /** It works in Ubuntu. */
+    val State?.isHere get() = this == State.Here || this is State.Stays
 
     private val prefs = app.getSharedPreferences("ubuntu", Context.MODE_PRIVATE)
     private val _all = MutableStateFlow<Map<App, State>>(emptyMap())
@@ -85,7 +91,8 @@ class Apps(private val app: VmableApp) {
         _all.update { old ->
             App.entries.associateWith { a ->
                 when {
-                    a.id in here -> State.Here
+                    old[a] == State.Going -> State.Going
+                    a.id in here -> old[a] as? State.Stays ?: State.Here
                     old[a] is State.Busy || old[a] is State.Failed -> old.getValue(a)
                     a in wanted -> State.Waiting
                     else -> State.Absent
@@ -101,29 +108,57 @@ class Apps(private val app: VmableApp) {
         IsoDownloadService.start(app)
     }
 
+    /** Takes one away. What the user made with it, and its settings, stay. */
+    fun remove(a: App) {
+        _all.update { if (it[a].isHere) it + (a to State.Going) else it }
+        IsoDownloadService.start(app)
+    }
+
     /** Nothing more, and no word about what failed. Only a download stops in the middle: a package that is half installed would be broken. */
     fun cancel() {
         val busy = _all.value.filterValues { it is State.Busy }
         val stays = busy.filterValues { ((it as State.Busy).part ?: 0f) >= 0.5f }.keys
         wishes = stays
-        _all.update { it.mapValues { (a, s) -> if (s == State.Here || a in stays) s else State.Absent } }
+        _all.update { it.mapValues { (a, s) -> if (s.isHere || s == State.Going || a in stays) s else State.Absent } }
         if (busy.size > stays.size) process?.let { runCatching { Os.kill(-it.id, SIGTERM) } }
     }
 
-    val waiting: Boolean get() = _all.value.containsValue(State.Waiting)
+    val waiting: Boolean get() = _all.value.run { containsValue(State.Waiting) || containsValue(State.Going) }
 
     /** Installs what is wanted. Runs in the download service. */
     suspend fun work(note: (App, Float?) -> Unit) = withContext(Dispatchers.IO) {
-        if (wishes.isEmpty() || !LinuxSession.installed(app)) return@withContext
+        if (wishes.isEmpty() && !waiting || !LinuxSession.installed(app)) return@withContext
         _working.value = true
         try {
             look()
-            while (waiting) one(_all.value.entries.first { it.value == State.Waiting }.key, note)
+            while (waiting) {
+                _all.value.entries.firstOrNull { it.value == State.Going }?.let { off(it.key, note) }
+                _all.value.entries.firstOrNull { it.value == State.Waiting }?.let { one(it.key, note) }
+            }
             look()
         } catch (e: Exception) {
             Log.w(TAG, "installing programs", e)
-            _all.update { it.mapValues { (_, s) -> if (s == State.Waiting || s is State.Busy) State.Failed("${e.message}") else s } }
+            _all.update { it.mapValues { (_, s) -> if (s == State.Waiting || s is State.Busy) State.Failed("${e.message}") else if (s == State.Going) State.Stays("${e.message}") else s } }
         } finally { _working.value = false }
+    }
+
+    private fun off(a: App, note: (App, Float?) -> Unit) {
+        note(a, null)
+        var why = ""
+        var gone = false
+        val said = ArrayDeque<String>()
+        val p = app.ubuntu.start("/usr/bin/setsid", SCRIPT, "remove", a.id)
+        p.inputStream.bufferedReader().forEachLine { line ->
+            when (line.substringBefore(' ')) {
+                "@progress" -> note(a, line.substringAfter(' ').toFloat() / 100)
+                "@gone" -> gone = true
+                "@failed" -> why = line.split(' ', limit = 3).getOrElse(2) { "" }
+                else -> { said += line; if (said.size > 20) said.removeFirst() }
+            }
+        }
+        val code = p.waitFor()
+        if (!gone) Log.w(TAG, "removing ${a.id}: $why\n${said.joinToString("\n")}")
+        _all.update { it + (a to if (gone) State.Absent else State.Stays(why.ifEmpty { "exit code $code" })) }
     }
 
     private fun one(a: App, note: (App, Float?) -> Unit) {

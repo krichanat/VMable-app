@@ -125,8 +125,28 @@ class Priorities : Service {
     private companion object { const val MOST = -19 }       // Android's own THREAD_PRIORITY_URGENT_AUDIO
 }
 
-/** org.freedesktop.Accounts: the one user there is. */
+/** org.freedesktop.Accounts: the one user there is, and the password ("Users" in Ubuntu's Settings). */
 class Accounts(private val linux: LinuxSession) : Service {
+    private val password = (linux.context.applicationContext as com.vmable.dev.VmableApp).password
+
+    override fun stop() = password.unwatch()
+
+    /** With a password, Ubuntu locks as on a PC; without one it need not. After that the switches in Ubuntu's Settings are the user's. */
+    private fun lockScreen(prefs: android.content.SharedPreferences) {
+        val never = !password.lockScreen.value
+        if (prefs.getBoolean("neverLocks", false) != never &&
+            linux.output("gsettings", *(if (never) arrayOf("set", LOCKDOWN, "disable-lock-screen", "true") else arrayOf("reset", LOCKDOWN, "disable-lock-screen"))) != null)
+            prefs.edit().putBoolean("neverLocks", never).apply()
+        val now = password.set.value
+        if (prefs.getBoolean("locks", false) == now) return
+        val done = listOf("lock-enabled", "ubuntu-lock-on-suspend").all {
+            linux.output("gsettings", *(if (now) arrayOf("set", SCREENSAVER, it, "true") else arrayOf("reset", SCREENSAVER, it))) != null
+        }
+        if (done) prefs.edit().putBoolean("locks", now).apply()
+    }
+
+    private companion object { const val SCREENSAVER = "org.gnome.desktop.screensaver"; const val LOCKDOWN = "org.gnome.desktop.lockdown"; const val REGULAR = 0; const val NONE = 2 }
+
     override fun start(system: Bus, session: Bus) {
         val uid = android.os.Process.myUid()
         val path = "/org/freedesktop/Accounts/User$uid"
@@ -136,7 +156,7 @@ class Accounts(private val linux: LinuxSession) : Service {
                 prop("DaemonVersion", "s", "23.13.9")
                 prop("HasNoUsers", "b", false)
                 prop("HasMultipleUsers", "b", false)
-                prop("AutomaticLoginUsers", "ao", listOf(path))
+                live("AutomaticLoginUsers", "ao") { if (password.automatic.value) listOf(path) else emptyList() }
                 method("ListCachedUsers", output = "ao") { listOf(listOf(path)) }
                 method("FindUserById", "x", "o") { listOf(path) }
                 method("FindUserByName", "s", "o") { listOf(path) }
@@ -152,7 +172,17 @@ class Accounts(private val linux: LinuxSession) : Service {
             iface(user) {
                 prop("Uid", "t", uid)
                 prop("AccountType", "i", 1)
-                prop("PasswordMode", "i", 2)            // none
+                prop("PasswordMode", "i", if (password.set.value) REGULAR else NONE)
+                prop("AutomaticLogin", "b", password.automatic.value)
+                method("SetAutomaticLogin", "b") {
+                    password.setAutomatic(it.arg(0))
+                    emptyList()
+                }
+                method("SetPassword", "ss") { if (!password.changeHash(it.arg(0))) throw DBusError.failed("The password was not changed"); emptyList() }
+                method("SetPasswordMode", "i") { if (it.arg<Int>(0) == NONE) password.remove(); emptyList() }
+                method("SetPasswordHint", "s") { emptyList() }
+                method("SetLocked", "b") { throw DBusError.notSupported("There is one user") }
+                method("GetPasswordExpirationPolicy", output = "xxxxxx") { listOf(0, -1, 0, -1, -1, -1) }
                 prop("LoginFrequency", "t", 1)
                 prop("LoginTime", "x", System.currentTimeMillis() / 1000)
                 prop("LoginHistory", "a(xxa{sv})", emptyList<Any>())
@@ -160,7 +190,7 @@ class Accounts(private val linux: LinuxSession) : Service {
                 prop("InputSources", "aa{ss}", emptyList<Any>())
                 prop("XKeyboardLayouts", "as", emptyList<String>())
                 for (b in listOf("XHasMessages", "Locked", "SystemAccount")) prop(b, "b", false)
-                for (b in listOf("Saved", "AutomaticLogin", "LocalAccount")) prop(b, "b", true)
+                for (b in listOf("Saved", "LocalAccount")) prop(b, "b", true)
                 val fixed = mapOf("UserName" to "ubuntu", "HomeDirectory" to "/home/ubuntu", "Shell" to "/bin/bash", "Session" to "ubuntu", "SessionType" to "wayland",
                     "XSession" to "ubuntu", "BackgroundFile" to "", "PasswordHint" to "", "Location" to "")
                 for ((k, v) in fixed) prop(k, "s", v)
@@ -182,6 +212,13 @@ class Accounts(private val linux: LinuxSession) : Service {
             }
         }
         system.own("org.freedesktop.Accounts")
+        val changed = Runnable {
+            system.update(path, "org.freedesktop.Accounts.User", "PasswordMode" to if (password.set.value) REGULAR else NONE, "AutomaticLogin" to password.automatic.value)
+            system.emit(path, "org.freedesktop.Accounts.User", "Changed")
+            lockScreen(prefs)
+        }
+        password.watch { linux.handler.post(changed) }
+        linux.handler.post(changed)
     }
 }
 

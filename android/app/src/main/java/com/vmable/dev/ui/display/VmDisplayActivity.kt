@@ -30,6 +30,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.vmable.dev.R
 import com.vmable.dev.VmableApp
 import com.vmable.dev.engine.Engine
 import com.vmable.dev.engine.InputConfig
@@ -38,9 +39,11 @@ import com.vmable.dev.engine.VmPhase
 import com.vmable.dev.input.InputFocus
 import com.vmable.dev.input.Fingers
 import com.vmable.dev.input.InputRouter
+import com.vmable.dev.input.PenSlide
 import com.vmable.dev.input.TypistConnection
 import com.vmable.dev.linux.Discovery
 import com.vmable.dev.linux.LinuxSession
+import com.vmable.dev.linux.Rest
 import com.vmable.dev.linux.TextInput
 import com.vmable.dev.ui.LogActivity
 import com.vmable.dev.ui.theme.VmableTheme
@@ -63,6 +66,8 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
     private val app get() = application as VmableApp
     private lateinit var surface: GuestSurfaceView
     private lateinit var router: InputRouter
+    /** In front of everything while Ubuntu is suspended. */
+    private lateinit var dark: View
     private var connected = false
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -86,9 +91,20 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
                 }
             }
         }
+        dark = View(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            visibility = View.GONE
+            isFocusable = true
+            isFocusableInTouchMode = true
+            contentDescription = getString(R.string.suspended)
+            pointerIcon = PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
+            setOnClickListener { Rest.wake() }
+            setOnGenericMotionListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_BUTTON_PRESS || e.actionMasked == MotionEvent.ACTION_SCROLL) Rest.wake(); true }
+        }
         setContentView(GuestRoot(this, router).apply {
             addView(surface, FrameLayout.LayoutParams(-1, -1))
             addView(overlay, FrameLayout.LayoutParams(-1, -1))
+            addView(dark, FrameLayout.LayoutParams(-1, -1))
         })
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -142,6 +158,24 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
         if (d != null) NativeBridge.setRenderOptions(d.sharpen, d.linearFilter)
     }
 
+    /** Dark, and Android may turn the screen off after its own time. */
+    private fun suspended(on: Boolean) {
+        if (on == (dark.visibility == View.VISIBLE)) return
+        dark.visibility = if (on) View.VISIBLE else View.GONE
+        val keep = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (on) {
+            router.releaseEverything()
+            hideSoftKeyboard()
+            capture(pointer = false, keys = false)
+            window.clearFlags(keep)
+            dark.requestFocus()
+        } else {
+            if (app.controller.runningVm()?.display?.keepScreenOn != false) window.addFlags(keep)
+            surface.requestFocus()
+            captureFor(router.focus.value)
+        }
+    }
+
     private fun askRefreshRate(want: Float) {
         val modes = display?.supportedModes.orEmpty()
         modes.filter { it.physicalWidth == display?.mode?.physicalWidth && it.physicalHeight == display?.mode?.physicalHeight }
@@ -166,12 +200,13 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
             onGuestResolution(r[4], r[5])
         }
         launch {
-            linux.brightness.collectLatest { v ->
+            combine(linux.brightness, linux.suspended) { v, asleep -> if (asleep) 0 else v }.collectLatest { v ->
                 window.attributes = window.attributes.apply {
                     screenBrightness = v?.let { it / 1000f } ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 }
             }
         }
+        launch { try { linux.suspended.collect { suspended(it) } } finally { suspended(false) } }
         // A window that wishes for 120 Hz holds the panel there, also when nothing moves; one that wishes for nothing
         // gets 60 Hz at most from ColorOS. So the wish follows what happens on the screen (wantedRate() in screen.cpp).
         launch { linux.refreshRate.collect { NativeBridge.maxRate(it.toFloat()) } }
@@ -275,7 +310,7 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) router.releaseEverything()
-        if (hasFocus) captureFor(router.focus.value)      // Android ended it with the focus
+        if (hasFocus && dark.visibility != View.VISIBLE) captureFor(router.focus.value)      // Android ended it with the focus
         // Android only lets the focused app read the clipboard: hand it to Windows now.
         if (hasFocus && !native) app.clipboard.pushAndroidClipboard()
         together?.focus(hasFocus)
@@ -283,6 +318,11 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
 
     @SuppressLint("RestrictedApi")          // the ones above are androidx's own
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (dark.visibility == View.VISIBLE) {
+            if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return true
+            if (event.action == KeyEvent.ACTION_UP) Rest.wake()
+            return true
+        }
         // Hardware keyboard goes straight to the machine.
         if (router.androidsVolume(event) || event.keyCode == KeyEvent.KEYCODE_BACK && event.scanCode == 0 && !router.isEsc(event)) return super.dispatchKeyEvent(event)
         if (router.onKey(event)) return true
@@ -303,7 +343,7 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
 
     private val together get() = LinuxSession.current.value?.together
 
-    override fun onStart() { super.onStart(); together?.visible = true }
+    override fun onStart() { super.onStart(); together?.visible = true; Rest.wake() }
     override fun onStop() { together?.visible = false; super.onStop() }
 
     /** Through a notification of Ubuntu's. */
@@ -383,6 +423,7 @@ class GuestSurfaceView(context: Context, private val router: InputRouter) : Surf
             holdMs = minOf(android.view.ViewConfiguration.getLongPressTimeout(), 400).toLong(),
             againMs = android.view.ViewConfiguration.getDoubleTapTimeout().toLong(),
         )
+        router.slide = PenSlide(context, mm(1f), mm(13f)) { NativeBridge.fineWheel(it, 0) }
         router.onHold = { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
     }
 

@@ -30,13 +30,13 @@ interface Service {
 }
 
 /**
- * The Ubuntu desktop as ordinary processes of this app: no virtual machine, no emulation.
+ * The Ubuntu desktop as ordinary processes of this app: no virtual machine, no emulation. [loginPage]: someone has just logged out.
  *
  *  - vmrun (native/vmrun) starts Ubuntu's programs and makes files/u look like "/" to them;
  *  - the app is the screen and the input devices (cpp/screen.cpp);
  *  - the app answers for the services that need root on a PC: login, battery, Wi-Fi... (this package).
  */
-class LinuxSession(val context: Context, private val log: (String) -> Unit) {
+class LinuxSession(val context: Context, private val loginPage: Boolean = false, private val log: (String) -> Unit) {
     /** Must be this spelling: /data/user/0 is the same directory, but programs compare names. */
     val root = root(context)
     private val thread = HandlerThread("linux-services").apply { start() }
@@ -86,6 +86,10 @@ class LinuxSession(val context: Context, private val log: (String) -> Unit) {
     /** Someone asked for the end, in GNOME or in the app. A desktop that ends without this crashed or was killed. */
     @Volatile var ordered = false; private set
     @Volatile var restart = false; private set
+    /** The end that was asked for is a log out: the desktop starts again, with the login page in front. */
+    @Volatile var loggedOut = false; private set
+    /** "Suspend" was chosen: Ubuntu stands still and the screen is dark until somebody touches it. See [Rest]. */
+    val suspended = MutableStateFlow(false)
 
     /** What the desktop writes (see vmable-session), the most telling first. */
     val logs = listOf("memory", "update", "shell", "session-bus", "system-bus", "sound", "camera", "portal", "pipewire", "pipewire-pulse", "wireplumber").map { File(root, "home/ubuntu/.cache/vmable/$it.log") }
@@ -155,9 +159,11 @@ class LinuxSession(val context: Context, private val log: (String) -> Unit) {
         for (s in running) when (s) { is Networks -> s.permissionsChanged(); is Bluetooth -> s.permissionsChanged(); is Sound -> s.permissionsChanged() }
     }
 
-    fun end(restart: Boolean) {
-        this.restart = restart
+    fun end(restart: Boolean, logOut: Boolean = false) {
+        this.restart = restart || logOut
+        loggedOut = logOut
         ordered = true
+        Rest.freeze(false)          // a program that stands still hears nothing
         process?.destroy()          // SIGTERM: vmable-session then stops everything it started
     }
 
@@ -177,6 +183,10 @@ class LinuxSession(val context: Context, private val log: (String) -> Unit) {
         "HOME=/home/ubuntu", "USER=ubuntu", "LOGNAME=ubuntu", "SHELL=/bin/bash", "LANG=${(context.applicationContext as com.vmable.dev.VmableApp).languages.begin()}",
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin",
         "VMABLE_BRIGHTNESS=${brightnessNow(context)}", "VMABLE_CPU=${Chip.cpu()}", "VMABLE_GPU=${Chip.gpu()}", "VMABLE_DEVICE=${if (isPhone) "Phone" else "Tablet"}", "VMABLE_KMS_DEBUG=1",
+        "VMABLE_LOGIN=${(context.applicationContext as com.vmable.dev.VmableApp).password.run {
+            look()
+            if (set.value) if (loginPage || !automatic.value) "password" else "" else if (loginPage) "open" else ""
+        }}",
         "/usr/bin/setsid", "/usr/local/bin/vmable-session",         // a session of its own, so that it can find all of it at the end
     )
 
@@ -185,9 +195,9 @@ class LinuxSession(val context: Context, private val log: (String) -> Unit) {
     private fun join() {
         val system = Bus("$root/run/dbus/system_bus_socket", "system").also { buses += it }
         val session = Bus("$root/run/user/${android.os.Process.myUid()}/bus", "session").also { buses += it }
-        val login = Login(this); val gnome = GnomeSession(this); val discovery = Discovery(this)
-        for (s in listOf(login, gnome, Policy(), Priorities(), Machine(this), Accounts(this), Battery(this), PowerProfiles(this), Networks(this),
-            Bluetooth(this), Sound(this), cameras, VideoChip(this), Geo(this), Usage(this), Drives(this), together, androidApps, Media(this, androidApps), text, discovery, Rest(this, discovery::quit, login) { login.inhibited() || gnome.inhibited() })) {
+        val login = Login(this); val gnome = GnomeSession(this); val discovery = Discovery(this); val bluetooth = Bluetooth(this)
+        for (s in listOf(login, gnome, DisplayManager(this, login), Policy(), Priorities(), Machine(this), Accounts(this), Battery(this, bluetooth), PowerProfiles(this), Networks(this),
+            bluetooth, Sound(this), cameras, VideoChip(this), Geo(this), Usage(this), Drives(this), together, androidApps, Media(this, androidApps), text, discovery, Rest(this, discovery::quit, login) { login.inhibited() || gnome.inhibited() })) {
             runCatching { s.start(system, session); running += s }
                 .onFailure { Log.w(TAG, "${s.javaClass.simpleName} did not start", it) }
         }
@@ -244,6 +254,7 @@ class LinuxSession(val context: Context, private val log: (String) -> Unit) {
     companion object {
         private const val TAG = "VMableLinux"
 
+        const val USER = "ubuntu"
         /** The desktop that is running now, if any. There is one Ubuntu directory, so there is one at a time. */
         val current = MutableStateFlow<LinuxSession?>(null)
         fun root(context: Context) = File("/data/data/${context.packageName}/files/u")

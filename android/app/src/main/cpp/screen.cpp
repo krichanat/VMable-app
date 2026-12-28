@@ -378,6 +378,44 @@ public:
         if (!std::exchange(following, true)) post([this] { armTouch(nowNs()); });
     }
 
+    // The pen of a tablet, above the glass or on it. Every reading goes on at once: programs draw with all of them.
+    void pen(const PenReading &r, int64_t at) {
+        enum { Near = 1, Down = 2, Rubber = 4, First = 8, Second = 16 };
+        std::lock_guard lk(inputMu);
+        const int tool = r.state & Rubber ? BTN_TOOL_RUBBER : BTN_TOOL_PEN;
+        const auto keys = [&](int now) {
+            for (auto [bit, key] : {std::pair{+Down, BTN_TOUCH}, {+First, BTN_STYLUS}, {+Second, BTN_STYLUS2}})
+                if ((now ^ penState) & bit) emit(VK_PEN, EV_KEY, key, (now & bit) != 0);
+            penState = now;
+        };
+        if (penTool && (!(r.state & Near) || tool != penTool)) {
+            keys(0);
+            emit(VK_PEN, EV_ABS, ABS_PRESSURE, 0);
+            emit(VK_PEN, EV_KEY, std::exchange(penTool, 0), 0);
+            flush(VK_PEN, at);
+        }
+        if (!(r.state & Near)) return;
+        const auto place = [&] {
+            emit(VK_PEN, EV_ABS, ABS_X, static_cast<int>(lroundf(r.x)));
+            emit(VK_PEN, EV_ABS, ABS_Y, static_cast<int>(lroundf(r.y)));
+            emit(VK_PEN, EV_ABS, ABS_TILT_X, static_cast<int>(lroundf(r.tiltX)));
+            emit(VK_PEN, EV_ABS, ABS_TILT_Y, static_cast<int>(lroundf(r.tiltY)));
+        };
+        if (!penTool) {
+            // It comes without pressure first. libinput takes what is there at that moment for a worn tip and subtracts it.
+            place();
+            emit(VK_PEN, EV_ABS, ABS_PRESSURE, 0);
+            emit(VK_PEN, EV_KEY, penTool = tool, 1);
+            flush(VK_PEN, at);
+        }
+        place();
+        // libinput counts from 5 % on as touching, and that as none.
+        const bool down = r.state & Down;
+        emit(VK_PEN, EV_ABS, ABS_PRESSURE, down ? static_cast<int>(lroundf((0.052f + 0.948f * std::clamp(r.pressure, 0.f, 1.f)) * VK_PEN_PRESSURE)) : 0);
+        keys(r.state & (Down | First | Second));
+        flush(VK_PEN, at);
+    }
+
     // All fingers on the touchpad as they are now, x and y of each: 0..1 of its size. What they mean is for libinput and GNOME.
     // As on the screen, movement waits for the next picture: a touchpad reads fingers at a pace of its own too.
     void touchpad(const int *ids, const float *xy, int n, bool click, int64_t at) {
@@ -1305,7 +1343,7 @@ private:
     const std::string root;
     vk_config config{};
     vk_shared *mem = nullptr;
-    int page = -1, card = -1, monitors = -1, timer = -1, touchTimer = -1, paceTimer = -1, events[VK_INPUTS] = {-1, -1, -1, -1, -1, -1};
+    int page = -1, card = -1, monitors = -1, timer = -1, touchTimer = -1, paceTimer = -1, events[VK_INPUTS] = {-1, -1, -1, -1, -1, -1, -1};
 
     std::thread thread;
     std::mutex mu;  // tasks, looper, content
@@ -1364,6 +1402,7 @@ private:
     struct Slot { bool down = false; int x = 0, y = 0; touch::Finger finger; } slots[VK_SLOTS];
     struct Pad { int id = -1, x = 0, y = 0; touch::Finger finger; } pad[VK_PAD_SLOTS];     // id: Android's
     bool padClick = false;
+    int penTool = 0, penState = 0;
     bool following = false;  // the touch timer runs
     bool tablet = false;
     std::map<int, int> buttons;
@@ -1418,6 +1457,7 @@ void turn(const Mode &mode) { if (auto s = get()) s->turn(mode); }
 void second(const Mode &mode, const char *name) { if (auto s = get()) s->second(mode, name); }
 void input(int type, int a, int b, int c, int d) { if (auto s = get()) s->input(type, a, b, c, d); }
 void finger(int slot, FingerEvent what, float x, float y, int64_t at) { if (auto s = get()) s->finger(slot, what, x, y, at); }
+void pen(const PenReading &r, int64_t at) { if (auto s = get()) s->pen(r, at); }
 void touchpad(const int *ids, const float *xy, int n, bool click, int64_t at) { if (auto s = get()) s->touchpad(ids, xy, n, click, at); }
 void tabletMode(bool on) { if (auto s = get()) s->tabletMode(on); }
 int calmEvent() { return fcntl(paceEvent(), F_DUPFD_CLOEXEC, 3); }

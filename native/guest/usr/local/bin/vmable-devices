@@ -101,6 +101,7 @@ input "VMable Touch Screen" ID_INPUT_TOUCHSCREEN=1 ID_INPUT_TOUCHSCREEN_INTEGRAT
 input "VMable Pointer" ID_INPUT_MOUSE=1
 input "VMable Tablet Mode" ID_INPUT_SWITCH=1
 input "VMable Touchpad" ID_INPUT_TOUCHPAD=1 ID_INPUT_TOUCHPAD_INTEGRATION=external
+input "VMable Pen" ID_INPUT_TABLET=1
 
 # logind's state, which programs read without asking it. The app answers for logind itself.
 put /run/systemd/sessions/1 "UID=$uid" USER=ubuntu ACTIVE=1 IS_DISPLAY=1 STATE=active REMOTE=0 TYPE=wayland \

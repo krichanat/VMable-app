@@ -79,11 +79,14 @@ This works whether Ubuntu runs or not.
 3. For Android Studio a window with Google's terms opens. The person reads it and taps "Agree and install" / "ยอมรับและติดตั้ง" themselves.
 4. Look every minute or so. "Installed" / "ติดตั้งแล้ว" means done. Otherwise the reason is on the card. `Could not resolve host` is the network: try again when it is back.
 
+**To uninstall:** the bin on the card, then "Uninstall" / "ถอนการติดตั้ง". Ask the person first, and have them save what is open in that program. Its files and settings in the home folder stay.
+
 ## 3. Or from Ubuntu's Terminal
 
 ```bash
 vmable-apps                  # which of them are here
 sudo vmable-apps code git    # installs them, from the same places as the app
+sudo vmable-apps remove git  # uninstalls one
 ```
 
 `studio` accepts nothing by itself, but installing it means agreeing to Google's terms. The person has to say yes first.

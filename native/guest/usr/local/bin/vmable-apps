@@ -3,6 +3,7 @@
 # its maker, signed or with the checksum below. The app follows the lines that start with "@".
 #   vmable-apps            which of them are here:           @have chrome
 #   vmable-apps NAME...    installs them, one after another: @app chrome    @progress 42    @have chrome, or @failed chrome why
+#   vmable-apps remove NAME  takes one away again:           @gone chrome, or @failed chrome why. What the user made with it stays
 # A language is one of them too (linux/Languages.kt), under the name of its locale, such as th_TH:
 #   vmable-apps languages  which of them are here:           @have th_TH
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
@@ -216,7 +217,56 @@ StartupWMClass=jetbrains-studio
 D
 }
 
+# Takes packages away, and those that came only because of them. Not if something else needs one of them, and not what was
+# left over before: that is none of our business.
+drop() { # package...
+    local p want=() needs rest before
+    would() { apt-get -s "$@" | awk '$1 == "Remv" { print $2 }' | sort; }
+    for p; do [ "$(dpkg-query -W -f '${db:Status-Status}' $p 2>/dev/null)" = installed ] && want+=($p); done
+    [ ${#want[@]} -gt 0 ] || return 0
+    needs=$(would remove "${want[@]}" | grep -vxF "$(printf '%s\n' "${want[@]}")" || true)
+    [ -z "$needs" ] || { echo "Still needed by: ${needs//$'\n'/, }"; return 1; }
+    before=$(would autoremove)
+    rest=$(comm -13 <(printf '%s\n' "$before") <(would --auto-remove remove "${want[@]}"))
+    apt -o APT::Status-Fd=3 remove "${want[@]}" $rest 3>&1 | while IFS= read -r line; do
+        if [[ $line == pmstatus:* ]]; then IFS=: read -r _ _ p _ <<<"$line"; echo "@progress ${p%%.*}"; else printf '%s\n' "$line"; fi
+    done
+}
+forget() { rm -f "/etc/apt/sources.list.d/$1.sources" "/etc/apt/keyrings/$1.gpg"; }       # an archive that source_of() added
+no_flat() { flat $1 || return 0; user flatpak uninstall --user -y --noninteractive $1; user flatpak uninstall --user -y --noninteractive --unused; }
+gone_store() { drop gnome-software-plugin-flatpak gnome-software; }
+gone_chrome() { drop google-chrome-stable; forget google-chrome; }
+gone_camera() { drop gnome-snapshot; }
+gone_wps() { drop wps-office; }
+gone_obs() { drop obs-studio; }
+gone_trayscale() { no_flat dev.deedles.Trayscale; drop tailscale; forget tailscale; }
+gone_code() { drop code; forget vmable-code; }
+gone_claude() { drop claude-desktop; forget vmable-claude; }
+gone_antigravity() { drop antigravity-app; forget vmable-antigravity; }
+gone_rustdesk() { no_flat com.rustdesk.RustDesk; drop rustdesk; }
+gone_xpano() { no_flat cz.krupkat.Xpano; }
+gone_ghq() { rm -f /usr/local/bin/ghq; }
+gone_studio() { rm -rf /opt/android-studio /usr/local/share/applications/android-studio.desktop; }
+gone_starship() {
+    drop starship
+    sed -i '/^# The prompt of starship, added by VMable$/,/starship init bash/d' /home/ubuntu/.bashrc
+}
+
 mkdir -p $files
+if [ "$1" = remove ]; then
+    a=$2 said=$files/$2.log what=gone_$2
+    [[ " ${all[*]} " == *" $a "* ]] || exit 2
+    declare -F $what >/dev/null || what="drop $a"         # the package has the same name
+    dpkg --force-confold --configure -a
+    ( set -eo pipefail; $what ) > >(tee $said) 2>&1
+    code=$?
+    sleep 0.2
+    if [ $code != 0 ]; then echo "@failed $a $(grep -v '^@' $said | grep . | tail -n 1)"
+    elif have $a; then echo "@failed $a It was installed in another way, not by VMable"
+    else echo "@gone $a"; fi
+    rm -rf $files
+    exit
+fi
 updated=
 for a; do
     echo "@app $a"

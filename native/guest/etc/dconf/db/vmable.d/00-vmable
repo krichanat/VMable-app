@@ -11,3 +11,8 @@ install-bundles-system-wide=false
 # Two fingers on the touchpad: what felt right on the OPPO Pad 3 Pro's keyboard. native/kms/scroll-speed.c does it.
 [org/gnome/desktop/peripherals/touchpad]
 scroll-speed=0.1
+
+# Without a password there is nothing to lock. The app turns both on when one is set (Accounts in Machine.kt).
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+ubuntu-lock-on-suspend=false

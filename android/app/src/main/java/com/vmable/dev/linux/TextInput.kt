@@ -26,6 +26,9 @@ class TextInput : Service {
     /** Caps Lock as Ubuntu has it; null: not known, or the key does something else there. */
     @Volatile var capsLock: Boolean? = null; private set
 
+    /** The window in use belongs to a program for drawing or writing by hand. */
+    @Volatile var drawing = false; private set
+
     @Volatile private var bus: Bus? = null       // from when Ubuntu's session is up
 
     override fun start(system: Bus, session: Bus) {
@@ -43,6 +46,7 @@ class TextInput : Service {
                     emptyList()
                 }
                 method("Wheel", "b") { wheelTurned = it.arg(0); emptyList() }
+                method("Drawing", "b") { drawing = it.arg(0); emptyList() }
                 method("CapsLock", "u") { capsLock = when (it.arg<Long>(0)) { 0L -> false; 1L -> true; else -> null }; emptyList() }
             }
         }

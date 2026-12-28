@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.provider.Settings
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * org.bluez, normally bluetoothd: Android's Bluetooth in GNOME. Turning it on and off, searching and
@@ -28,6 +29,12 @@ class Bluetooth(private val linux: LinuxSession) : Service {
     private lateinit var system: Bus
     private lateinit var session: Bus
     private val connected = HashSet<String>()       // addresses
+
+    /** @param kind as UPower counts them  @param percent of the battery */
+    data class Accessory(val address: String, val name: String, val kind: Int, val percent: Int)
+    private val levels = HashMap<String, Accessory>()
+    /** What is connected and tells Android about its battery: headphones, speakers, keyboards, pens and so on. */
+    val batteries = MutableStateFlow<List<Accessory>>(emptyList())
 
     override fun start(system: Bus, session: Bus) {
         this.system = system
@@ -88,7 +95,7 @@ class Bluetooth(private val linux: LinuxSession) : Service {
             val d = i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return refresh()
             when (i.action) {
                 BluetoothDevice.ACTION_ACL_CONNECTED -> connected += d.address
-                BluetoothDevice.ACTION_ACL_DISCONNECTED -> connected -= d.address
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> { connected -= d.address; level(d, -1) }
                 BluetoothDevice.ACTION_FOUND -> return show(d, rssi = i.getShortExtra(BluetoothDevice.EXTRA_RSSI, 0).toInt())
                 BATTERY_CHANGED -> return battery(d, i.getIntExtra("android.bluetooth.device.extra.BATTERY_LEVEL", -1))
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED ->
@@ -104,6 +111,7 @@ class Bluetooth(private val linux: LinuxSession) : Service {
         val on = a.isEnabled
         session.update(RFKILL_PATH, RFKILL, "BluetoothAirplaneMode" to !on)
         system.update(HCI, ADAPTER, "Powered" to on, "PowerState" to if (on) "on" else "off")
+        if (!on) { connected.clear(); levels.clear(); batteries.value = emptyList() }
         if (!allowed()) return
         val name = a.name ?: linux.hostName
         system.update(HCI, ADAPTER, "Name" to name, "Alias" to name)
@@ -114,7 +122,38 @@ class Bluetooth(private val linux: LinuxSession) : Service {
             // Hidden from apps in the SDK; without it devices show as connected from their next connection on.
             if (runCatching { BluetoothDevice::class.java.getMethod("isConnected").invoke(d) == true }.getOrDefault(false)) connected += d.address
             show(d)
-            battery(d, runCatching { BluetoothDevice::class.java.getMethod("getBatteryLevel").invoke(d) as Int }.getOrDefault(-1))
+            battery(d, level(d))
+        }
+    }
+
+    /** Hidden from apps in the SDK as well; without it the first word comes when the level changes. */
+    private fun level(d: BluetoothDevice) = runCatching { BluetoothDevice::class.java.getMethod("getBatteryLevel").invoke(d) as Int }.getOrDefault(-1)
+
+    /** Now and then, for what Android did not announce. */
+    fun lookAgain() { linux.handler.post { if (allowed() && adapter?.isEnabled == true) for (d in adapter.bondedDevices.orEmpty()) if (d.address in connected) battery(d, level(d)) } }
+
+    private fun level(d: BluetoothDevice, percent: Int) {
+        if (percent in 0..100 && d.address in connected) levels[d.address] = Accessory(d.address, d.alias ?: d.name ?: return, kind(d), percent)
+        else levels -= d.address
+        batteries.value = levels.values.sortedBy { it.name }
+    }
+
+    private fun isPen(d: BluetoothDevice) = PEN.containsMatchIn(d.alias ?: d.name ?: "")
+
+    private fun kind(d: BluetoothDevice): Int {
+        val c = d.bluetoothClass
+        if (isPen(d)) return 13
+        return when (c?.majorDeviceClass) {
+            BluetoothClass.Device.Major.AUDIO_VIDEO -> when (c.deviceClass) {
+                BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES -> 19
+                BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET, BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE -> 17
+                else -> 18
+            }
+            BluetoothClass.Device.Major.PERIPHERAL -> when (c.deviceClass and 0xc0) { 0x40, 0xc0 -> 6; 0x80 -> 5; else -> 12 }
+            BluetoothClass.Device.Major.PHONE -> 8
+            BluetoothClass.Device.Major.COMPUTER -> 11
+            BluetoothClass.Device.Major.WEARABLE -> 26
+            else -> 28
         }
     }
 
@@ -133,7 +172,7 @@ class Bluetooth(private val linux: LinuxSession) : Service {
                 prop("AddressType", "s", if (d.type == BluetoothDevice.DEVICE_TYPE_LE) "random" else "public")
                 prop("Name", "s", d.name ?: name)
                 prop("Alias", "s", name) { linux.show(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-                prop("Icon", "s", icon(c))
+                prop("Icon", "s", if (isPen(d)) "input-tablet" else icon(c))
                 prop("Class", "u", classOf(c))
                 prop("UUIDs", "as", uuids)
                 prop("Paired", "b", paired)
@@ -156,10 +195,11 @@ class Bluetooth(private val linux: LinuxSession) : Service {
                 method("CancelPairing") { emptyList() }
             }
         } else system.update(path, DEVICE, "Alias" to name, "Paired" to paired, "Bonded" to paired, "Trusted" to paired,
-            "Connected" to (d.address in connected), "UUIDs" to uuids, "Icon" to icon(c), "Class" to classOf(c), *(rssi?.let { arrayOf("RSSI" to it) } ?: emptyArray()))
+            "Connected" to (d.address in connected), "UUIDs" to uuids, "Icon" to if (isPen(d)) "input-tablet" else icon(c), "Class" to classOf(c), *(rssi?.let { arrayOf("RSSI" to it) } ?: emptyArray()))
     }
 
     private fun battery(d: BluetoothDevice, percent: Int) {
+        level(d, percent)
         val o = system.find(path(d)) ?: return
         if (percent !in 0..100) return
         if (BATTERY !in o.interfaces) {
@@ -237,6 +277,8 @@ class Bluetooth(private val linux: LinuxSession) : Service {
         const val BATTERY = "org.bluez.Battery1"
         const val RFKILL = "org.gnome.SettingsDaemon.Rfkill"
         const val RFKILL_PATH = "/org/gnome/SettingsDaemon/Rfkill"
+        /** A pen says of itself that it is a game controller, or a keyboard. */
+        val PEN = Regex("pencil|stylus|\\bpen\\b", RegexOption.IGNORE_CASE)
         const val BATTERY_CHANGED = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
     }
 }

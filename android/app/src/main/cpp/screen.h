@@ -19,6 +19,8 @@ void setSecondWindow(ANativeWindow *window);     // where it is drawn, like setW
 void input(int type, int a, int b, int c, int d);  // VMABLE_IN_* messages, but not the touches
 enum class FingerEvent { Down, Move, Up, Cancel };  // as NativeBridge.TOUCH_*
 void finger(int slot, FingerEvent what, float x, float y, int64_t at);  // 0..VK_ABS_MAX; CLOCK_MONOTONIC ns
+struct PenReading { int state; float x, y, pressure, tiltX, tiltY; };   // PEN_* of NativeBridge; 0..VK_ABS_MAX; 0..1; degrees
+void pen(const PenReading &r, int64_t at);
 void touchpad(const int *ids, const float *xy, int n, bool click, int64_t at);  // all its fingers; xy: 0..1 of its size
 int calmEvent();                                 // a descriptor, readable when isCalm() may have changed
 bool isCalm();                                   // nothing moves, 60 Hz are enough

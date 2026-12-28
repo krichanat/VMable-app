@@ -347,7 +347,7 @@ class IsoDownloadService : Service() {
                 }
                 fun show(text: String, part: Float?) = nm.notify(ID, note(text, ((part ?: 0f) * 100).toInt(), if (part == null) 0 else 1))
                 ubuntu.finish { show(getString(R.string.ubuntu_setting_up), it) }
-                apps.work { a, part -> show(getString(R.string.apps_installing, a.title), part) }
+                apps.work { a, part -> show(getString(if (apps.all.value[a] == com.vmable.dev.linux.Apps.State.Going) R.string.apps_removing else R.string.apps_installing, a.title), part) }
                 looks.work { l, part -> show(getString(R.string.apps_installing, l.title), part) }
                 languages.work { l, part -> show(getString(R.string.apps_installing, l.name(resources.configuration.locales[0])), part) }
                 camera.work { show(getString(R.string.camera_ai_downloading), it) }

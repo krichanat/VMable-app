@@ -42,6 +42,9 @@ class VmableApp : Application() {
         private set
     lateinit var sharing: com.vmable.dev.linux.Sharing
         private set
+    /** Of Ubuntu's user. */
+    lateinit var password: com.vmable.dev.linux.Password
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -58,6 +61,7 @@ class VmableApp : Application() {
         looks = com.vmable.dev.linux.Looks(this)
         languages = com.vmable.dev.linux.Languages(this)
         sharing = com.vmable.dev.linux.Sharing(this)
+        password = com.vmable.dev.linux.Password(this)
         controller.scope.launch(Dispatchers.IO) {
             reports.load()      // first: no machine can start before the list of them is there
             repo.load()

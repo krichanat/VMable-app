@@ -280,12 +280,14 @@ fun AppsCard() {
     val busy = all.entries.firstOrNull { it.value is Apps.State.Busy }
     val waiting = all.filterValues { it == Apps.State.Waiting }.keys
     val failed = all.entries.firstOrNull { it.value is Apps.State.Failed }
+    val going = all.entries.firstOrNull { it.value == Apps.State.Going }
     when {
         busy != null -> {
             val part = (busy.value as Apps.State.Busy).part
             val installs = part != null && part >= 0.5f
             WorkCard(stringResource(if (installs) R.string.apps_installing else R.string.apps_downloading, busy.key.title), part) { if (!installs || waiting.isNotEmpty()) close() }
         }
+        going != null -> WorkCard(stringResource(R.string.apps_removing, going.key.title), null) {}
         working -> WorkCard(stringResource(R.string.apps_waiting), null) { close() }
         waiting.isNotEmpty() -> WorkCard("${stringResource(R.string.paused)} · ${waiting.joinToString { it.title }}", 0f, paused = true) {
             IconButton({ apps.install(waiting) }) { Icon(Icons.Filled.PlayArrow, stringResource(R.string.resume)) }
@@ -485,6 +487,14 @@ internal fun LazyStaggeredGridScope.appCards() = items(App.entries, key = { it.i
     val all by apps.all.collectAsStateWithLifecycle()
     val s = all[a]
     var asks by remember { mutableStateOf(false) }
+    var goes by remember { mutableStateOf(false) }
+    if (goes) AlertDialog(
+        onDismissRequest = { goes = false },
+        title = { Text(stringResource(R.string.apps_remove_title, a.title)) },
+        text = { Text(stringResource(R.string.apps_remove_about)) },
+        confirmButton = { TextButton({ goes = false; apps.remove(a) }) { Text(stringResource(R.string.apps_remove)) } },
+        dismissButton = { TextButton({ goes = false }) { Text(stringResource(R.string.cancel)) } },
+    )
     if (asks) if (a == App.STUDIO) StudioTerms({ asks = false }) { apps.install(listOf(a)) } else GetCamera { asks = false }
     if (a.ordinal == 0) LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { apps.look() } } }
     SectionCard {
@@ -495,14 +505,19 @@ internal fun LazyStaggeredGridScope.appCards() = items(App.entries, key = { it.i
             Spacer(Modifier.width(16.dp))
             Text(a.title, style = MaterialTheme.typography.titleLargeEmphasized)
         }
-        if (s is Apps.State.Failed) Text(s.why, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (s is Apps.State.Failed || s is Apps.State.Stays) Text(if (s is Apps.State.Failed) s.why else (s as Apps.State.Stays).why, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
         else Text(stringResource(a.about), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         when (s) {
             null -> Unit
-            Apps.State.Here -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Apps.State.Here, is Apps.State.Stays -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Check, null, Modifier.size(ButtonDefaults.IconSize), MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                Text(stringResource(R.string.apps_here), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(stringResource(R.string.apps_here), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                IconButton({ goes = true }) { Icon(Icons.Filled.Delete, stringResource(R.string.apps_remove_this, a.title)) }
+            }
+            Apps.State.Going -> {
+                Text(stringResource(R.string.apps_removing, a.title), style = MaterialTheme.typography.labelLarge)
+                LinearWavyProgressIndicator(Modifier.fillMaxWidth())
             }
             Apps.State.Waiting -> Text(stringResource(R.string.apps_waiting), style = MaterialTheme.typography.labelLarge)
             is Apps.State.Busy -> if (s.part == null) LinearWavyProgressIndicator(Modifier.fillMaxWidth()) else LinearWavyProgressIndicator({ s.part }, Modifier.fillMaxWidth())

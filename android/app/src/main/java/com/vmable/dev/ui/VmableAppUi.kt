@@ -146,8 +146,8 @@ fun VmableAppUi() {
         ) { d ->
             when (d) {
                 Dest.Ubuntu -> UbuntuScreen(openDisplay, openLog, compact = compact, twoPanes = twoPanes, go = {
-                    section = when (it) { Go.TOUCH -> Section.Gestures; Go.LANGUAGE -> Section.Language; else -> null }
-                    dest = when (it) { Go.APPS -> Dest.Apps; Go.CUSTOMIZE -> Dest.Customize; Go.STORAGE -> Dest.Storage; Go.TOUCH, Go.LANGUAGE -> Dest.Settings; Go.PERFORMANCE -> Dest.Performance }
+                    section = when (it) { Go.TOUCH -> Section.Gestures; Go.LANGUAGE -> Section.Language; Go.LOGIN -> Section.Login; else -> null }
+                    dest = when (it) { Go.APPS -> Dest.Apps; Go.CUSTOMIZE -> Dest.Customize; Go.STORAGE -> Dest.Storage; Go.TOUCH, Go.LANGUAGE, Go.LOGIN -> Dest.Settings; Go.PERFORMANCE -> Dest.Performance }
                 })
                 Dest.Apps -> AppsScreen(compact)
                 Dest.Customize -> CustomizeScreen(compact)

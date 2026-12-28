@@ -1298,7 +1298,7 @@ static void exe_name(int dirfd, const char *h, int fd, char *out, struct slot *s
  */
 static int ours(const char *path, char *out, char *host)
 {
-    static const char *const names[] = {"bwrap", "sudo", "sudoedit", "su", "pkexec"};
+    static const char *const names[] = {"bwrap", "sudo", "sudoedit", "su", "pkexec", "passwd"};
     if ((u64)path < PAGE || g.map) return 0;
     const char *name = starts(path, "/usr/bin/") ? path + 9 : starts(path, "/bin/") ? path + 5 : "";
     for (u32 i = 0; i < COUNT(names); i++) {

@@ -817,6 +817,11 @@ Java_com_vmable_dev_engine_NativeBridge_finger(JNIEnv *, jobject, jint slot, jin
 }
 
 JNIEXPORT void JNICALL
+Java_com_vmable_dev_engine_NativeBridge_pen(JNIEnv *, jobject, jint state, jfloat x, jfloat y, jfloat pressure, jfloat tiltX, jfloat tiltY, jlong at) {
+    screen::pen({state, x, y, pressure, tiltX, tiltY}, at);
+}
+
+JNIEXPORT void JNICALL
 Java_com_vmable_dev_engine_NativeBridge_touchpad(JNIEnv *env, jobject, jintArray jids, jfloatArray jxy, jint n, jboolean click, jlong at) {
     jint ids[16];
     jfloat xy[32];

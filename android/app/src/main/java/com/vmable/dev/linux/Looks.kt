@@ -30,6 +30,8 @@ class Looks(private val app: VmableApp) {
     enum class Look(
         val id: String, val kind: Kind, val title: String, val maker: String, val license: String = "GPL-3.0", val size: Long = 0,
         @param:DrawableRes val picture: Int = 0, @param:StringRes val about: Int = 0, val page: String = "",
+        /** What the script mends in it. */
+        @param:StringRes val bugs: Int = 0,
     ) {
         BIBATA_ICE("bibata-ice", Kind.POINTER, "Bibata Modern Ice", "ful1e5", size = 27_000_000, picture = R.drawable.look_bibata_ice),
         BIBATA_CLASSIC("bibata-classic", Kind.POINTER, "Bibata Modern Classic", "ful1e5", size = 27_000_000, picture = R.drawable.look_bibata_classic),
@@ -49,9 +51,9 @@ class Looks(private val app: VmableApp) {
 
         DASH_TO_DOCK("dash-to-dock@micxgx.gmail.com", Kind.EXTENSION, "Dash to Dock", "michele_g", about = R.string.ext_dash_to_dock, page = "307/dash-to-dock"),
         MEDIA("advanced-media-controller@sanjai.com", Kind.EXTENSION, "Advanced Media Controller", "sanjai", about = R.string.ext_media, page = "9184/advanced-media-controller"),
-        GSCONNECT("gsconnect@andyholmes.github.io", Kind.EXTENSION, "GSConnect", "dlandau", "GPL-2.0", about = R.string.ext_gsconnect, page = "1319/gsconnect"),
+        GSCONNECT("gsconnect@andyholmes.github.io", Kind.EXTENSION, "GSConnect", "dlandau", "GPL-2.0", about = R.string.ext_gsconnect, page = "1319/gsconnect", bugs = R.string.ext_gsconnect_bugs),
         BURN_MY_WINDOWS("burn-my-windows@schneegans.github.com", Kind.EXTENSION, "Burn My Windows", "Simon Schneegans", about = R.string.ext_burn_my_windows, page = "4679/burn-my-windows"),
-        COVERFLOW("CoverflowAltTab@palatis.blogspot.com", Kind.EXTENSION, "Coverflow Alt-Tab", "dsheeler", about = R.string.ext_coverflow, page = "97/coverflow-alt-tab"),
+        COVERFLOW("CoverflowAltTab@palatis.blogspot.com", Kind.EXTENSION, "Coverflow Alt-Tab", "dsheeler", about = R.string.ext_coverflow, page = "97/coverflow-alt-tab", bugs = R.string.ext_coverflow_bugs),
         CLIPBOARD("clipboard-indicator@tudmotu.com", Kind.EXTENSION, "Clipboard Indicator", "Tudmotu", about = R.string.ext_clipboard, page = "779/clipboard-indicator"),
         MAGIC_LAMP("compiz-alike-magic-lamp-effect@hermes83.github.com", Kind.EXTENSION, "Compiz alike magic lamp effect", "hermes83", about = R.string.ext_magic_lamp, page = "3740/compiz-alike-magic-lamp-effect"),
         WOBBLY("compiz-windows-effect@hermes83.github.com", Kind.EXTENSION, "Compiz windows effect", "hermes83", about = R.string.ext_wobbly, page = "3210/compiz-windows-effect"),
@@ -68,11 +70,13 @@ class Looks(private val app: VmableApp) {
 
     /**
      * [here]: with their versions. [using]: a pointer's or icons' id; none: Ubuntu's own; "?": something that the user chose in Ubuntu.
-     * [later]: extensions with a newer version, which GNOME takes when it starts. [known]: Ubuntu was asked; [why]: it could not be.
+     * [later]: extensions with a newer or mended version, which GNOME takes when it starts.
+     * [broken]: extensions with known bugs that [fix] mends; [fixed]: those where it has. [known]: Ubuntu was asked; [why]: it could not be.
      */
     data class State(
         val known: Boolean = false, val here: Map<Look, String> = emptyMap(), val using: Map<Kind, String> = emptyMap(),
-        val on: Set<Look> = emptySet(), val later: Set<Look> = emptySet(), val doing: Map<Look, Doing> = emptyMap(), val why: String? = null,
+        val on: Set<Look> = emptySet(), val later: Set<Look> = emptySet(),
+        val broken: Set<Look> = emptySet(), val fixed: Set<Look> = emptySet(), val doing: Map<Look, Doing> = emptyMap(), val why: String? = null,
     )
 
     private val prefs = app.getSharedPreferences("looks", Context.MODE_PRIVATE)
@@ -118,6 +122,8 @@ class Looks(private val app: VmableApp) {
     fun use(l: Look) = now(l, "use") { it.copy(using = it.using + (l.kind to l.id)) }
     fun plain(kind: Kind) = now(null, "use", kind.key) { it.copy(using = it.using - kind) }
     fun switch(l: Look, on: Boolean) = now(l, if (on) "on" else "off") { it.copy(on = if (on) it.on + l else it.on - l) }
+    /** Mends the bugs that the script knows. Where GNOME has the extension in use already, from Ubuntu's next start. */
+    fun fix(l: Look) = now(l, "fix") { it.copy(broken = it.broken - l) }
     fun remove(l: Look) = now(l, "remove") { s -> s.copy(here = s.here - l, on = s.on - l, using = s.using.filterValues { it != l.id }) }
 
     /** Something quick: the page shows it as [then] at once, and afterwards how it is. */
@@ -199,7 +205,8 @@ class Looks(private val app: VmableApp) {
             val words = lines.filter { it.startsWith("@") }.map { it.drop(1).split(' ') }
             fun looks(what: String) = words.filter { it[0] == what }.mapNotNull { w -> Look.entries.firstOrNull { it.id == w.getOrNull(1) }?.let { it to w.getOrElse(2) { "" } } }
             return State(
-                here = looks("here").toMap(), on = looks("on").mapTo(HashSet()) { it.first }, later = looks("later").mapTo(HashSet()) { it.first }, doing = doing,
+                here = looks("here").toMap(), on = looks("on").mapTo(HashSet()) { it.first }, later = looks("later").mapTo(HashSet()) { it.first },
+                broken = looks("fix").mapTo(HashSet()) { it.first }, fixed = looks("fixed").mapTo(HashSet()) { it.first }, doing = doing,
                 using = words.filter { it[0] == "using" && it.size == 3 }.mapNotNull { w -> Kind.entries.firstOrNull { it.key == w[1] }?.let { it to w[2] } }.toMap(),
             )
         }

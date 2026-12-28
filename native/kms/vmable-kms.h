@@ -23,7 +23,7 @@
 #define VK_INPUT_PATH "/dev/input/event"    /* + number; character device 13:(64 + number) */
 
 enum vk_input {                             /* the N in eventN */
-    VK_KEYBOARD, VK_MOUSE, VK_TOUCH, VK_POINTER, VK_TABLET_MODE, VK_TOUCHPAD, VK_INPUTS
+    VK_KEYBOARD, VK_MOUSE, VK_TOUCH, VK_POINTER, VK_TABLET_MODE, VK_TOUCHPAD, VK_PEN, VK_INPUTS
 };
 #define VK_ABS_MAX 32767                    /* absolute axes run 0..VK_ABS_MAX over the picture */
 #define VK_SLOTS 10                         /* fingers */
@@ -32,6 +32,8 @@ enum vk_input {                             /* the N in eventN */
 #define VK_PAD_W 11000
 #define VK_PAD_H 6500
 #define VK_PAD_SLOTS 5
+#define VK_PEN_PRESSURE 16383               /* the finest pens of tablets; Android tells 0..1 */
+#define VK_PEN_TILT 90                      /* degrees either way */
 
 #define VK_BUFFERS 64
 #define VK_CURSOR 256                       /* cursor plane size */

@@ -12,7 +12,7 @@ cameras, battery, Wi-Fi, Bluetooth, drives.
 The app can also run Windows and other systems in an emulated machine ([VM mode](#vm-mode)). That is much slower and is not
 being worked on at the moment.
 
-> **Status: experimental, version 0.1.13.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
+> **Status: experimental, version 0.1.14.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
 > [Devices](#devices) and [Known limits](#known-limits).
 
 [ภาษาไทย](#ภาษาไทย) · [What works](#what-works) · [Install](#install) · [How it works](#how-it-works) ·
@@ -59,16 +59,19 @@ VMable คือแอป Android ที่เอา **Ubuntu Desktop 26.10 ต�
 | **Sound** | Speaker and microphone through PipeWire. GNOME's volume and Android's are the same |
 | **Cameras** | Front and back, up to 1080p at 30 fps, for GNOME Camera, Chrome and OBS. On GNOME Camera's picture: zoom buttons, a zoom ring, pinch, a tap for focus and light, a slide for brightness, a hold that locks both, smooth changes from lens to lens, and its shape (4:3 at first, 16:9, 21:9, 1:1; upright when the device is). Photos at every zoom from 0.6 times on can be made sharper by a network on the device, on its GPU or on a tried NPU (optional, downloaded). It zooms 10 times, further with a telephoto lens, and up to 200 or, for fun, 500 times as an experiment, with the front camera as well; other lenses, if Android lets apps have them, are cameras of their own |
 | **Video chip** | Decoding for Chrome (H.264, VP9, AV1) and VLC (also HEVC). H.264 encoding for OBS and GNOME's screen recorder |
-| **System menus** | Battery, power mode, brightness, Wi-Fi, Bluetooth, location, airplane mode, time and host name |
+| **System menus** | Battery (also of the Bluetooth keyboard, pen, headphones and speakers that report it to Android), power mode, brightness, Wi-Fi, Bluetooth, location, airplane mode, time and host name |
 | **Software** | `apt`, `sudo`, GNOME Software, Flatpak from Flathub, updates with "Restart & Update" |
 | **Storage** | A size for Ubuntu's disk, more disks beside it, USB drives, memory cards and the files of Android itself (drive "Android") in Files |
 | **With Android** | Shared clipboard (text and pictures), notifications both ways, music controls both ways, "Share" from any Android app to Ubuntu, files and links from Ubuntu to Android's apps, and, with a button on the Apps page, Android's apps in GNOME's list. The other switches are in Settings, Integration |
+| **Pen** | In programs for drawing and handwriting a drawing tablet: pressure, tilt, hovering, the eraser and the buttons. In all others it scrolls and taps like a finger; with its button held, dragging selects and a tap right-clicks. A slide on the barrel of an OPPO Pencil 2 Pro moves the page |
+| **Login** | A password of your own, GNOME's login page at the start and after Log Out, lock screen, Log Out and Suspend in GNOME's power menu. Automatic login and the lock screen have switches in Settings |
 | **Printing** | CUPS, and network printers that announce themselves |
 | **Screen off** | Ubuntu rests like a closed laptop, unless it plays sound, downloads, computes, or was asked not to |
 
 The app installs these with one tap, each from its maker or from Ubuntu's own archive: GNOME Software, Google Chrome, Camera,
 WPS Office, OBS Studio, Trayscale (Tailscale), Kdenlive, RustDesk, Hugin, Xpano, Visual Studio Code, Claude, Antigravity, Android Studio,
-Git, ghq, rustup, adb, scrcpy, yt-dlp, Starship, fastfetch.
+Git, ghq, rustup, adb, scrcpy, yt-dlp, Starship, fastfetch. The bin on a card uninstalls the program again and keeps its files in
+your home folder.
 Google makes Android Studio for Linux on PC processors only. The app replaces its Java and four native libraries with JetBrains'
 ones for ARM, so that projects open; the tools that build an app (aapt2 and others) exist for PC processors only.
 
@@ -264,6 +267,8 @@ result. Left out are the kernel's modules and firmware, the boot files and snapd
   `bwrap` ([`native/box`](native/box/bwrap.c)) *tell* a program that it is locked in, and show it other files. Its system call
   filter is real; separate processes, network and files are not. Install only programs you trust.
 - **Downloads:** the Ubuntu image and WPS Office are pinned by SHA-256 in the source. Other packages come from signed archives.
+- **The password of Ubuntu** (optional) is a normal Linux one: a hash in `/etc/shadow`, checked by Ubuntu's own `unix_chkpwd`. It
+  keeps people out of the desktop while the device is unlocked. It does not encrypt the files; Android does that.
 - **Passwords** that programs save are in GNOME's keyring. It opens with a random password that is encrypted with a key from
   Android's key store.
 - VMable has no ads and sends no usage data.
@@ -286,7 +291,7 @@ result. Left out are the kernel's modules and firmware, the boot files and snapd
 
 **Written, but not tried with the real thing:** turning the device by hand, a physical printer, a USB stick
 or SSD, a pen.
-The replacements used so far were simulated displays, a printer simulator, and the device's own storage.
+The replacements used so far were simulated displays, a printer simulator, simulated pen strokes, and the device's own storage.
 
 **Tried in part:** a monitor on a cable. GNOME sees it as a separate second screen, but behind it was a capture card that showed only
 black, so nobody has seen the picture yet.

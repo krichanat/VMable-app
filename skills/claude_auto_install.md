@@ -199,7 +199,38 @@ Look every few minutes, not every few seconds, and tell the person now and then 
 
 On "Setup stopped" / "ติดตั้งไม่สำเร็จ", read the reason below it. "Try again" / "ลองอีกครั้ง" is safe. "Show log" / "ดู log" opens the details.
 
-## 7. Start Ubuntu
+## 7. Extensions and looks
+
+Do this when the page says "Ready to start" / "พร้อมเปิดใช้งาน", before the first start. Whatever is added now is simply there when the desktop opens. Later, some of it would need a restart of Ubuntu.
+
+**Ask first, both questions in one message.** Add nothing that they did not choose. "Nothing, thanks" is a fine answer: go on with step 8.
+
+1. Would they like any GNOME extensions? Name them with what they do:
+
+| Extension | What it does |
+|---|---|
+| Dash to Dock | A bar with their apps that is always there. A good first one |
+| Clipboard Indicator | Keeps what was copied, in the top bar. A copied password may end up there too |
+| Advanced Media Controller | Music controls in the top bar, also for music that plays in Android |
+| GSConnect | Connects a phone that has the KDE Connect app |
+| Coverflow Alt-Tab | Alt+Tab leafs through windows in 3D |
+| ddterm | A terminal that drops down from the top |
+| Add to Desktop | Shortcuts of apps on the desktop |
+| User Themes | Themes for GNOME's own bar and menus |
+| Burn My Windows, Compiz alike magic lamp effect, Compiz windows effect | Effects for fun. They give the GPU more to do |
+
+2. Would they like to change how it looks? Another mouse pointer (Bibata Modern Ice is easy to see on a tablet), or other icons (Papirus is complete and neutral, Colloid is the smallest). Also ask which language Ubuntu should speak: it is English at first.
+
+Then do what they chose:
+
+1. Open "Customize" / "ปรับแต่ง". On a phone it is in the list on the Ubuntu page. "Getting Ubuntu ready" / "กำลังเตรียม Ubuntu" may take some seconds.
+2. Choose "Pointers" / "เมาส์", "Icons" / "ไอคอน" or "GNOME extensions" / "GNOME extensions", scroll to the card, and tap "Install" / "ติดตั้ง". Wait until the card shows that it is there before you tap the next one.
+3. **Coverflow Alt-Tab and GSConnect: fix them without being asked.** In Coverflow's own version a short press of Alt+Tab does nothing, and with two windows open one of them disappears. GSConnect's menu goes past the edge of the screen when two devices are connected. As soon as one of them is installed, tap "Fix" / "แก้บั๊ก" on its card and check that the card says "Fixed" / "แก้บั๊กแล้ว". Do the same if you find it installed already. Tell the person in one sentence that you did. If neither the button nor "Fixed" is there, this version has other code: say so and leave it.
+4. The language is under "Language" / "ภาษา" on the Ubuntu page.
+
+If Ubuntu was running already, the fix and some extensions start to work when it starts next. Ask the person to save their work before you restart it.
+
+## 8. Start Ubuntu
 
 When the page says "Ready to start" / "พร้อมเปิดใช้งาน", tap "Start" / "เริ่ม". The desktop takes a few seconds, the first time perhaps longer.
 
@@ -226,20 +257,17 @@ Android asks for the microphone, cameras, location or Bluetooth when something i
 
 The small round button on the desktop opens a toolbar with the keyboard. If three fingers take a screenshot, that is a gesture of the device's maker, which they can turn off in Android's settings.
 
-## 8. What to add next
+## 9. What to add next
 
 Offer this, don't do all of it. To leave the desktop without ending Ubuntu, press Back or Home and open VMable again.
 
-**Apps.** Page "Apps" / "แอป": each has a button "Install · SIZE" / "ติดตั้ง · SIZE" and later says "Installed" / "ติดตั้งแล้ว". In Ubuntu there is also GNOME Software, and `sudo apt install NAME` in the Terminal. `sudo` asks for no password. Snaps don't work.
+**Apps.** Page "Apps" / "แอป": each has a button "Install · SIZE" / "ติดตั้ง · SIZE" and later says "Installed" / "ติดตั้งแล้ว", with a bin beside it that uninstalls. In Ubuntu there is also GNOME Software, and `sudo apt install NAME` in the Terminal. `sudo` asks for no password. Snaps don't work.
 
 **Language.** Ubuntu speaks English at first. "Language" / "ภาษา" on the Ubuntu page has about 50 others. The desktop uses it from its next start.
 
-**Looks.** Page "Customize" / "ปรับแต่ง" (on a phone it is in the list on the Ubuntu page), with pictures of everything:
+**Password.** Ubuntu opens by itself at first. "Login and lock screen" / "ล็อกอินและหน้าจอล็อก" on the Ubuntu page sets a password; from then on there is a login page. The same page changes or removes it and has switches for automatic login and for the lock screen. The person types the password, never you.
 
-- "Pointers" / "เมาส์": Bibata Modern Ice is easy to see on a tablet.
-- "Icons" / "ไอคอน": Papirus is complete and neutral; Colloid is the smallest.
-- "GNOME extensions" / "GNOME extensions": start with Dash to Dock, a bar with their apps that is always there, and Clipboard Indicator. Magic lamp, wobbly windows and Burn My Windows are for fun and give the GPU more to do. One at a time, so that it is clear which one did what.
-- "Update automatically" / "อัปเดตอัตโนมัติ" keeps them new, once a day on Wi-Fi.
+**Looks.** Pointers, icons and extensions from step 7 can be changed at any time on the page "Customize" / "ปรับแต่ง", with pictures of everything. Add extensions one at a time, so that it is clear which one did what. "Update automatically" / "อัปเดตอัตโนมัติ" keeps them new, once a day on Wi-Fi.
 
 **Camera.** Settings → "Camera" / "กล้อง": smooth zoom, lenses that change without a jump, and sharper photos with AI.
 
@@ -254,8 +282,8 @@ Offer this, don't do all of it. To leave the desktop without ending Ubuntu, pres
 | `claude_update_skill.md` | A new version of VMable |
 | `claude_troubleshoot_skill.md` | When something does not work |
 
-## 9. Tidy up
+## 10. Tidy up
 
 Tell the person that they can now unplug the cable, and that USB debugging can be turned off again: VMable does not need it. **Disable child process restrictions** has to stay on. Leave *Developer options* themselves on too: switching them off may undo it.
 
-Close with a short summary: device, version of VMable, which apps are in, which Android setting was changed, and anything that did not work.
+Close with a short summary: device, version of VMable, which apps and extensions are in, which of them were fixed, which Android setting was changed, and anything that did not work.

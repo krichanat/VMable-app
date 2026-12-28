@@ -8,10 +8,14 @@ import android.hardware.input.InputManager
 import android.os.BatteryManager
 import android.os.PowerManager
 import android.view.InputDevice
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/** org.freedesktop.UPower, normally upowerd: the battery of the device, and of its pen, keyboard and mouse. */
-class Battery(private val linux: LinuxSession) : Service {
+/** org.freedesktop.UPower, normally upowerd: the battery of the device, and of its pen, keyboard, headphones and what else is connected. */
+class Battery(private val linux: LinuxSession, private val bluetooth: Bluetooth) : Service {
     private val context = linux.context
     private val battery = context.getSystemService(BatteryManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
@@ -20,7 +24,7 @@ class Battery(private val linux: LinuxSession) : Service {
     private val accessories = HashSet<String>()
 
     private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { update(i); accessories() }
+        override fun onReceive(c: Context, i: Intent) { update(i); bluetooth.lookAgain(); accessories() }
     }
     private val devices = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(id: Int) = accessories()
@@ -48,10 +52,14 @@ class Battery(private val linux: LinuxSession) : Service {
         context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let(::update)
         input.registerInputDeviceListener(devices, linux.handler)
         accessories()
+        listener = CoroutineScope(Dispatchers.IO).launch { bluetooth.batteries.collect { accessories() } }
         system.own("org.freedesktop.UPower")
     }
 
+    private var listener: Job? = null
+
     override fun stop() {
+        listener?.cancel()
         context.unregisterReceiver(receiver)
         input.unregisterInputDeviceListener(devices)
     }
@@ -112,13 +120,26 @@ class Battery(private val linux: LinuxSession) : Service {
         bus.update("/org/freedesktop/login1", "org.freedesktop.login1.Manager", "OnExternalPower" to b.plugged)
     }
 
-    /** Batteries of input devices, as far as Android knows them. */
+    /** The batteries of what is connected, by Bluetooth or as an input device, as far as Android knows them. */
     private fun accessories() = synchronized(accessories) {
         val seen = HashSet<String>()
+        fun show(name: String, kind: Int, model: String, percent: Double, state: Int) {
+            val path = "$PATH/devices/$name"
+            if (!seen.add(path)) return
+            if (accessories.add(path)) {
+                device(path, name, kind, supply = false, model = model)
+                bus.emit(PATH, "org.freedesktop.UPower", "DeviceAdded", "o", listOf(path))
+            }
+            bus.update(path, DEVICE, "Percentage" to percent, "State" to state, "IconName" to icon(percent, state), "Model" to model,
+                "UpdateTime" to System.currentTimeMillis() / 1000, "WarningLevel" to if (percent <= 5) 4 else if (percent <= 10) 3 else 1)
+        }
+        val wireless = bluetooth.batteries.value
+        for (b in wireless) show("bluetooth_" + b.address.replace(':', '_'), b.kind, b.name, b.percent.toDouble(), 0)
         for (id in InputDevice.getDeviceIds()) {
             val d = InputDevice.getDevice(id) ?: continue
             val b = d.batteryState
             if (!d.isExternal || !b.isPresent || b.capacity.isNaN()) continue
+            if (wireless.any { d.name.startsWith(it.name) }) continue        // the same one again, or a part of it
             val kind = when {
                 d.supportsSource(InputDevice.SOURCE_STYLUS) || d.supportsSource(InputDevice.SOURCE_BLUETOOTH_STYLUS) -> 13
                 d.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC -> 6
@@ -127,16 +148,7 @@ class Battery(private val linux: LinuxSession) : Service {
                 d.supportsSource(InputDevice.SOURCE_GAMEPAD) -> 12
                 else -> 6
             }
-            val path = "$PATH/devices/input_" + d.descriptor.take(12)
-            if (!seen.add(path)) continue
-            if (accessories.add(path)) {
-                device(path, "input/${d.descriptor.take(12)}", kind, supply = false, model = d.name)
-                bus.emit(PATH, "org.freedesktop.UPower", "DeviceAdded", "o", listOf(path))
-            }
-            val percent = 100.0 * b.capacity
-            val state = state(b.status, false)
-            bus.update(path, DEVICE, "Percentage" to percent, "State" to state, "IconName" to icon(percent, state),
-                "WarningLevel" to if (percent <= 5) 4 else if (percent <= 10) 3 else 1)
+            show("input_" + d.descriptor.take(12), kind, d.name, 100.0 * b.capacity, state(b.status, false))
         }
         for (path in accessories - seen) {
             accessories -= path

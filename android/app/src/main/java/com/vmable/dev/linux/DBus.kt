@@ -214,9 +214,12 @@ class BusObject(val path: String, build: BusObject.() -> Unit = {}) {
 
 // ---------------------------------------------------------------- the connection
 
-/** One connection to a bus. [socketPath] is a path of the phone, not of Ubuntu. */
-class Bus(socketPath: String, private val label: String) : Closeable {
-    private val socket = LocalSocket()
+/** One connection to a bus, or straight to one program ([peer]): that has no names and no other listeners. [offer]: what is there for it from the start. */
+class Bus private constructor(private val socket: LocalSocket, private val label: String, offer: (Bus.() -> Unit)?) : Closeable {
+    /** [socketPath] is a path of the phone, not of Ubuntu. */
+    constructor(socketPath: String, label: String) :
+        this(LocalSocket().apply { connect(LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM)) }, label, null)
+
     private val input: DataInputStream
     private val output by lazy { socket.outputStream }
     private val serial = AtomicInteger(1)
@@ -228,8 +231,14 @@ class Bus(socketPath: String, private val label: String) : Closeable {
     var onClosed: () -> Unit = {}
 
     init {
-        socket.connect(LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM))
         input = DataInputStream(BufferedInputStream(socket.inputStream, 1 shl 16))
+        if (offer != null) admit() else join()
+        offer?.invoke(this)
+        thread(name = "dbus-$label", isDaemon = true) { readLoop() }
+        if (offer == null) call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello")
+    }
+
+    private fun join() {
         val uid = Process.myUid().toString().map { "%02x".format(it.code) }.joinToString("")
         output.write(byteArrayOf(0))
         say("AUTH EXTERNAL $uid")
@@ -237,8 +246,24 @@ class Bus(socketPath: String, private val label: String) : Closeable {
         say("NEGOTIATE_UNIX_FD")
         line()
         say("BEGIN")
-        thread(name = "dbus-$label", isDaemon = true) { readLoop() }
-        call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello")
+    }
+
+    /** The other side of the same talk. Who it is was asked of the kernel before (peerCredentials). */
+    private fun admit() {
+        if (input.readByte().toInt() != 0) throw IOException("$label: not D-Bus")
+        val ok = "OK ${java.util.UUID.randomUUID().toString().replace("-", "")}"
+        repeat(20) {
+            val line = line()
+            when {
+                line == "BEGIN" -> return
+                line == "AUTH EXTERNAL" -> say("DATA")
+                line.startsWith("AUTH EXTERNAL ") || line.startsWith("DATA") -> say(ok)
+                line.startsWith("AUTH") || line.startsWith("CANCEL") -> say("REJECTED EXTERNAL")
+                line == "NEGOTIATE_UNIX_FD" -> say("AGREE_UNIX_FD")
+                else -> say("ERROR")
+            }
+        }
+        throw IOException("$label: no agreement")
     }
 
     private fun say(s: String) = output.write("$s\r\n".encodeToByteArray())
@@ -473,6 +498,7 @@ class Bus(socketPath: String, private val label: String) : Closeable {
         private const val TAG = "VMableDBus"
         private const val MOST = 16 shl 20
         private const val MOST_HEAD = 1 shl 20
+        fun peer(socket: LocalSocket, label: String, offer: Bus.() -> Unit) = Bus(socket, label, offer)
         const val PROPERTIES = "org.freedesktop.DBus.Properties"
         const val OBJECT_MANAGER = "org.freedesktop.DBus.ObjectManager"
     }

@@ -87,6 +87,10 @@ object NativeBridge {
      */
     external fun finger(slot: Int, type: Int, x: Float, y: Float, timeNs: Long)
 
+    /** One reading of the pen. Ubuntu has a drawing tablet for it. [state]: PEN_*; [pressure]: 0..1; the tilt is in degrees, to the right and towards the user. */
+    external fun pen(state: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float, timeNs: Long)
+    const val PEN_NEAR = 1; const val PEN_DOWN = 2; const val PEN_RUBBER = 4; const val PEN_FIRST = 8; const val PEN_SECOND = 16
+
     /**
      * One reading of a touchpad: the [count] fingers on it now, their [ids] and in [xy] x and y of each, 0..1 of its size.
      * Ubuntu has a touchpad for them, so GNOME makes of them what it does on a laptop. No fingers: they were lifted.

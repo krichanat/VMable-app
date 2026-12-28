@@ -9,6 +9,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import com.vmable.dev.engine.InputConfig
 import com.vmable.dev.engine.NativeBridge
+import com.vmable.dev.engine.PenMode
 import com.vmable.dev.linux.LinuxSession
 import com.vmable.dev.engine.TouchMode
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** Who receives input right now (spec 8.4). */
@@ -118,6 +120,79 @@ class InputRouter(private val config: () -> InputConfig) {
         override fun forget(what: Runnable) = main.removeCallbacks(what)
     }).also { it.asMouse = { config().fingersAsMouse } }
     var onHold: () -> Unit = {}
+    private val pen = Pen { fingers.cancel() }
+    private var handLies = false            // these fingers came down beside the pen
+    private var draws = false               // the pen is a tablet's now, not like a finger
+    private var penOnGlass = false
+    private var penSeen = -PEN_LEAVES
+    private var penSelects: FloatArray? = null      // where the pen came down with its button held
+    private var place: Pair<Float, Float>? = null   // where the pen or a finger was last; null: a mouse was
+    /** The finger on the pen's barrel. */
+    var slide: PenSlide? = null
+
+    private fun penIsNear() = pen.near || penOnGlass || SystemClock.uptimeMillis() - penSeen < PEN_LEAVES
+
+    private fun onPen(e: MotionEvent): Boolean {
+        val action = e.actionMasked
+        if (!penIsNear()) fingers.cancel()          // that was the hand
+        penSeen = SystemClock.uptimeMillis()
+        byFinger = true                             // who writes with a pen has no keyboard at hand either
+        place = e.x to e.y
+        if (!penOnGlass) {
+            val now = when (config().pen) {
+                PenMode.AUTO -> LinuxSession.current.value?.text?.drawing == true
+                PenMode.FINGER -> false
+                PenMode.TABLET -> true
+            } && !twoScreens                        // GNOME spreads a pen's places over both screens, but not a finger's
+            if (draws && !now) pen.release()
+            draws = now
+        }
+        when (action) {
+            MotionEvent.ACTION_DOWN -> { penOnGlass = true; slide?.stop() }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> penOnGlass = false
+        }
+        if (draws) { pen.on(e); return true }
+        // Above the glass it is the pointer. On it, it scrolls and taps like a finger, and with its button held it marks, or clicks right.
+        val selects = penSelects
+        when {
+            action == MotionEvent.ACTION_DOWN -> {
+                val held = e.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY) != 0 || pen.held
+                if (!held) return onFingers(e)
+                penSelects = floatArrayOf(e.x, e.y)
+                pointAt(e.x, e.y)
+            }
+            selects != null -> when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (lastButtons == 0 && hypot(e.x - selects[0], e.y - selects[1]) > fingers.sizes.slop) setButtons(1)
+                    if (lastButtons != 0) pointAt(e.x, e.y)
+                }
+                MotionEvent.ACTION_UP -> {
+                    penSelects = null
+                    if (lastButtons == 0) setButtons(2)
+                    setButtons(0)
+                }
+                MotionEvent.ACTION_CANCEL -> { penSelects = null; setButtons(0) }
+            }
+            action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL -> onFingers(e)
+            action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE -> pointAt(e.x, e.y)
+        }
+        return true
+    }
+
+    private fun pointAt(x: Float, y: Float) = clampedMap(x, y).let { NativeBridge.abs(it.first, it.second) }
+
+    /** True: it was the pen's barrel. */
+    private fun onSlide(e: MotionEvent): Boolean {
+        if (!NativeBridge.screenRunning || e.actionMasked != MotionEvent.ACTION_SCROLL) return false
+        val slide = slide ?: return false
+        if (!slide.isPens(e.device)) return false
+        val by = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
+        if (by == 0f) return true
+        // What was touched last scrolls, wherever the pointer has been left.
+        place?.let { pointAt(it.first, it.second) }
+        slide.slide(if (config().naturalScroll) -by else by, config().penSlide.speed)
+        return true
+    }
 
     fun setFocus(f: InputFocus) {
         if (!f.toMachine) releaseEverything()
@@ -153,6 +228,8 @@ class InputRouter(private val config: () -> InputConfig) {
         event.deviceId > 0 && event.device?.let { !it.isVirtual && it.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC } == true
 
     fun onKey(event: KeyEvent): Boolean {
+        Pen.log(event)
+        if (forwarding && NativeBridge.screenRunning && pen.key(event)) return true
         val code = if (isEsc(event)) KeyMap.KEY_ESC else KeyMap.linuxCode(event)
         // Host shortcut works in every mode: Ctrl+Alt+G toggles mouse capture / input focus.
         if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_G &&
@@ -221,10 +298,17 @@ class InputRouter(private val config: () -> InputConfig) {
         val tool = e.getToolType(e.actionIndex)
         val mouse = e.isFromSource(InputDevice.SOURCE_MOUSE)
         byFinger = tool == MotionEvent.TOOL_TYPE_FINGER && !mouse
+        if (NativeBridge.screenRunning) {
+            if (Pen.isPen(e)) return onPen(e)
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) { slide?.stop(); handLies = penIsNear() }
+            else if (penIsNear()) handLies = true
+            if (byFinger && handLies) return true
+            place = if (byFinger) e.x to e.y else null
+        }
         // A touchpad's events are a mouse's, but may say "finger".
         if (mouse && (tool == MotionEvent.TOOL_TYPE_MOUSE || NativeBridge.screenRunning && tool == MotionEvent.TOOL_TYPE_FINGER)) return onMouse(e)
         if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
-            if (!config().stylusAsTouch && !twoScreens) return onStylus(e)      // GNOME spreads a pen's places over both screens, but not a finger's
+            if (!config().stylusAsTouch) return onStylus(e)
         }
         return when (config().touchMode) {
             TouchMode.NATIVE_TOUCH -> if (NativeBridge.screenRunning) onFingers(e) else onNativeTouch(e)
@@ -236,6 +320,9 @@ class InputRouter(private val config: () -> InputConfig) {
     /** Hover / scroll from mice and pens (not delivered through onTouchEvent). */
     fun onGeneric(e: MotionEvent): Boolean {
         if (!forwarding) return false
+        if (NativeBridge.screenRunning && Pen.isPen(e)) return onPen(e)
+        if (onSlide(e)) return true
+        place = null
         if (e.isFromSource(InputDevice.SOURCE_MOUSE) || e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
             return onMouse(e)
         }
@@ -387,7 +474,9 @@ class InputRouter(private val config: () -> InputConfig) {
     /** Relative events while the pointer is captured (Mouse Capture Mode). */
     fun onCaptured(e: MotionEvent): Boolean {
         if (_focus.value != InputFocus.MOUSE_CAPTURE && !twoScreens && !(padInUse && forwarding)) return false
+        if (onSlide(e)) return true
         byFinger = false
+        place = null
         if (NativeBridge.screenRunning && e.isFromSource(InputDevice.SOURCE_TOUCHPAD)) return onTouchpad(e)
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
             scroll(e.getAxisValue(MotionEvent.AXIS_VSCROLL), e.getAxisValue(MotionEvent.AXIS_HSCROLL))
@@ -501,6 +590,10 @@ class InputRouter(private val config: () -> InputConfig) {
         setButtons(0)
         if (NativeBridge.screenRunning) {
             liftFromTouchpad()
+            pen.release()
+            slide?.stop()
+            penOnGlass = false
+            penSelects = null
             return fingers.cancel()
         }
         for (s in slotUsed.indices) if (slotUsed[s]) {
@@ -512,6 +605,7 @@ class InputRouter(private val config: () -> InputConfig) {
 
     private companion object {
         const val KEY_CAPSLOCK = 58
+        const val PEN_LEAVES = 400L         // ms; a hand that lifts the pen from the glass follows it
         /** What a mouse of 1000 dpi counts in a mm, and libinput's slowdown for touchpads (TP_MAGIC_SLOWDOWN in filter-touchpad.c). */
         const val PAD_STEPS = 1000 / 25.4f * 0.2968f
         /** The keys that write, as Linux numbers them (input-event-codes.h). The others may come from buttons and pens, which know no Caps Lock. */

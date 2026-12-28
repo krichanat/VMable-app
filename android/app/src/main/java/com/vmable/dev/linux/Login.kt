@@ -29,20 +29,31 @@ class Login(private val linux: LinuxSession) : Service {
         system.own("org.freedesktop.login1")
     }
 
-    /** The device is about to rest, or was: programs then save what they have, or connect again. GNOME has no lock screen here that this would bring up. */
+    /** The device is about to rest, or was: programs then save what they have, or connect again. GNOME locks its screen, if its settings say so. */
     fun sleeping(on: Boolean) {
         bus.update(ROOT, "org.freedesktop.login1.Manager", "PreparingForSleep" to on)
         bus.emit(ROOT, "org.freedesktop.login1.Manager", "PrepareForSleep", "b", listOf(on))
     }
 
     private var lock = false
-    /** Android's own lock: password managers and the like close with it. */
+    @Volatile private var shut = false          // GNOME says that its screen is locked
+    @Volatile private var before = false        // and was when the device's went dark
+    /** Android's screen goes dark. [stay]: what is locked from now on needs the password, also when Android is unlocked. */
+    fun dark(stay: Boolean = false) { before = stay || shut }
+
+    /**
+     * Android's own lock: Ubuntu's follows it, password managers and the like close with it. Who has unlocked Android need not do it again
+     * for Ubuntu, unless that was locked, suspended or logged out by hand before. Without a password there is nothing to lock.
+     */
     @Synchronized fun locked(on: Boolean) {
         if (on == lock) return
         lock = on
-        bus.update(sessionPath, "org.freedesktop.login1.Session", "LockedHint" to on)
-        bus.emit(sessionPath, "org.freedesktop.login1.Session", if (on) "Lock" else "Unlock")
+        if (!password.set.value || !password.lockScreen.value) return bus.update(sessionPath, SESSION, "LockedHint" to on)
+        if (on) bus.emit(sessionPath, SESSION, "Lock") else if (!before) bus.emit(sessionPath, SESSION, "Unlock")
     }
+    /** The right password was given. */
+    fun unlock() { before = false; bus.emit(sessionPath, SESSION, "Unlock") }
+    private val password = (linux.context.applicationContext as com.vmable.dev.VmableApp).password
 
     private val blocks = ArrayList<java.io.FileDescriptor>()
 
@@ -84,9 +95,10 @@ class Login(private val linux: LinuxSession) : Service {
             method("Can$what", output = "s") { listOf("yes") }
             method(what, "b") { linux.end(restart = what == "Reboot"); emptyList() }
         }
-        for (what in listOf("Suspend", "Hibernate", "HybridSleep", "SuspendThenHibernate", "Sleep")) {
-            method("Can$what", output = "s") { listOf("na") }  // Android decides when the device sleeps
-        }
+        method("CanSuspend", output = "s") { listOf("yes") }
+        method("CanSleep", output = "s") { listOf("yes") }
+        for (what in listOf("Suspend", "SuspendWithFlags", "Sleep")) method(what, if (what == "Suspend") "b" else "t") { Rest.suspend(); emptyList() }
+        for (what in listOf("Hibernate", "HybridSleep", "SuspendThenHibernate")) method("Can$what", output = "s") { listOf("na") }
         for (what in listOf("RebootToFirmwareSetup", "RebootToBootLoaderMenu", "RebootToBootLoaderEntry")) {
             method("Can$what", output = "s") { listOf("na") }
         }
@@ -122,11 +134,11 @@ class Login(private val linux: LinuxSession) : Service {
         method("SetDisplay", "s") { emptyList() }
         method("SetClass", "s") { emptyList() }
         method("SetIdleHint", "b") { emptyList() }
-        method("SetLockedHint", "b") { bus.update(sessionPath, name, "LockedHint" to it.arg<Boolean>(0)); emptyList() }
+        method("SetLockedHint", "b") { shut = it.arg(0); bus.update(sessionPath, name, "LockedHint" to shut); emptyList() }
         method("Activate") { emptyList() }
         method("Lock") { bus.emit(sessionPath, name, "Lock"); emptyList() }
         method("Unlock") { bus.emit(sessionPath, name, "Unlock"); emptyList() }
-        method("Terminate") { linux.end(restart = false); emptyList() }
+        method("Terminate") { linux.end(restart = false, logOut = true); emptyList() }
         method("TakeDevice", "uu", "hb") {
             val minor = it.arg<Long>(1)
             val path = when (val major = it.arg<Long>(0)) {
@@ -172,8 +184,9 @@ class Login(private val linux: LinuxSession) : Service {
 
     private companion object {
         const val ROOT = "/org/freedesktop/login1"
+        const val SESSION = "org.freedesktop.login1.Session"
         const val ID = "1"
-        const val USER = "ubuntu"
+        const val USER = LinuxSession.USER
     }
 }
 
@@ -222,9 +235,10 @@ class GnomeSession(private val linux: LinuxSession) : Service {
                 method("IsSessionRunning", output = "b") { listOf(true) }
                 method("CanShutdown", output = "u") { listOf(YES) }
                 method("CanReboot", output = "u") { listOf(YES) }
-                method("CanSuspend", output = "u") { listOf(NO) }      // no app may send the tablet to sleep
+                method("CanSuspend", output = "u") { listOf(YES) }
+                method("Suspend") { Rest.suspend(); emptyList() }
                 method("CanRebootToFirmwareSetup", output = "b") { listOf(false) }
-                method("Logout", "u") { if (it.arg<Long>(0) == 0L) ask(session, 0) else linux.end(restart = false); emptyList() }
+                method("Logout", "u") { if (it.arg<Long>(0) == 0L) ask(session, 0) else linux.end(restart = false, logOut = true); emptyList() }
                 method("Shutdown") { ask(session, 1); emptyList() }
                 method("Reboot") { ask(session, 2); emptyList() }
                 signal("ClientAdded", "o"); signal("ClientRemoved", "o"); signal("InhibitorAdded", "o"); signal("InhibitorRemoved", "o")
@@ -233,7 +247,8 @@ class GnomeSession(private val linux: LinuxSession) : Service {
         }
         session.onSignal("interface='$DIALOG'", { it.iface == DIALOG }) {
             when (it.member) {
-                "ConfirmedLogout", "ConfirmedShutdown" -> linux.end(restart = false)
+                "ConfirmedLogout" -> linux.end(restart = false, logOut = true)
+                "ConfirmedShutdown" -> linux.end(restart = false)
                 "ConfirmedReboot" -> linux.end(restart = true)
             }
         }
@@ -255,7 +270,7 @@ class GnomeSession(private val linux: LinuxSession) : Service {
     /** kind: 0 log out, 1 power off, 2 restart */
     private fun ask(session: Bus, kind: Int) = thread {
         runCatching { session.call("org.gnome.Shell", "$PATH/EndSessionDialog", DIALOG, "Open", "uuuao", listOf(kind, 0, 60, emptyList<String>())) }
-            .onFailure { linux.end(restart = kind == 2) }
+            .onFailure { linux.end(restart = kind == 2, logOut = kind == 0) }
     }
 
     private companion object {
@@ -264,6 +279,6 @@ class GnomeSession(private val linux: LinuxSession) : Service {
         const val DIALOG = "org.gnome.SessionManager.EndSessionDialog"
         const val SCREEN_SAVER = "org.freedesktop.ScreenSaver"
         const val SUSPEND = 4; const val IDLE = 8                      // GsmInhibitorFlag
-        const val NO = 0; const val YES = 3                            // GsmActionAvailability
+        const val YES = 3                            // GsmActionAvailability
     }
 }

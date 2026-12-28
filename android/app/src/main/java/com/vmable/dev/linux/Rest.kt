@@ -27,6 +27,10 @@ import java.io.File
  * out of Android's battery optimisation (Settings, "Keep working with the screen off").
  *
  * Ubuntu's programs hear of it as on a laptop, from login1: the device is locked or open, about to rest or back.
+ *
+ * "Suspend" in Ubuntu's menu ([suspend]) does at once what an app can do of that: GNOME locks, every program stands still, whatever it is
+ * doing, and the desktop's window is dark ([LinuxSession.suspended]) and no longer keeps the screen on, so Android turns it off after
+ * its own time. A touch or a key wakes it, or opening VMable again.
  */
 class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, private val login: Login, private val inhibited: () -> Boolean) : Service {
     private val power = linux.context.getSystemService(PowerManager::class.java)
@@ -54,6 +58,8 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
         linux.context.unregisterReceiver(receiver)
         linux.handler.removeCallbacks(look)
         linux.handler.removeCallbacks(rest)
+        linux.handler.removeCallbacks(still)
+        linux.handler.removeCallbacks(stop)
     }
 
     /** Android locks some time after the screen goes off, so this is asked again and again until the device rests. */
@@ -61,16 +67,16 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
 
     /** On the services' thread. */
     fun screen(on: Boolean) {
+        if (linux.suspended.value) return               // until somebody wakes Ubuntu
         if (on != dark) return
         dark = !on
+        if (!on) login.dark()
         linux.handler.removeCallbacks(look)
         linux.handler.removeCallbacks(rest)
         if (on) linux.awake.acquire()
         if (on) asleep(false)
         lock()
-        // 0 is on, 3 is off: the property that GNOME's own power plug-in sets
-        runCatching { bus.tell("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.freedesktop.DBus.Properties", "Set", "ssv",
-            listOf("org.gnome.Mutter.DisplayConfig", "PowerSaveMode", Variant("i", if (on) 0 else 3))) }
+        runCatching { power(on) }
         Log.i(TAG, if (on) "screen on" else "screen off")
         if (on) return
         onDark()
@@ -79,6 +85,10 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
         mayRest = setting("battery") to setting("ac")
         linux.handler.postDelayed(look, EVERY)
     }
+
+    /** Ubuntu's screen. 0 is on, 3 is off: the property that GNOME's own power plug-in sets. */
+    private fun power(on: Boolean) = bus.tell("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.freedesktop.DBus.Properties", "Set", "ssv",
+        listOf("org.gnome.Mutter.DisplayConfig", "PowerSaveMode", Variant("i", if (on) 0 else 3)))
 
     private val look = object : Runnable {
         override fun run() {
@@ -105,6 +115,39 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
             if (quiet < calm) return linux.handler.postDelayed(this, EVERY).let {}
             linux.handler.postDelayed(rest, NOTICE)
         }
+    }
+
+    private fun sleep() {
+        if (linux.suspended.value) return
+        Log.i(TAG, "suspend")
+        linux.handler.removeCallbacks(look)
+        linux.handler.removeCallbacks(rest)
+        login.dark(stay = true)
+        asleep(true)
+        linux.suspended.value = true
+        onDark()
+        linux.handler.postDelayed(still, LOCKING)
+    }
+
+    private val still = Runnable {
+        runCatching { power(false) }
+        linux.handler.postDelayed(stop, NOTICE / 5)
+    }
+    private val stop = Runnable { freeze(true); linux.awake.release(); Log.i(TAG, "suspended") }
+
+    private fun wakeUp() {
+        if (!linux.suspended.value) return
+        linux.handler.removeCallbacks(still)
+        linux.handler.removeCallbacks(stop)
+        linux.awake.acquire()
+        freeze(false)
+        linux.suspended.value = false
+        dark = false
+        runCatching { power(true) }
+        asleep(false)
+        lock()
+        Log.i(TAG, "awake again")
+        if (!power.isInteractive) screen(false)
     }
 
     private var asleep = false
@@ -142,6 +185,28 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
         private val TICKS = Os.sysconf(OsConstants._SC_CLK_TCK).toDouble()
         /** For the debug build's receiver. */
         @Volatile var current: Rest? = null; private set
+        fun suspend() { current?.let { it.linux.handler.post { it.sleep() } } }
+        fun wake() { current?.let { it.linux.handler.post { it.wakeUp() } } }
+
+        /**
+         * Lets all of Ubuntu's programs stand still, or go on. Parents first, and last when they go on: a shell that saw its program
+         * stopped would take the terminal back.
+         */
+        fun freeze(on: Boolean) {
+            for (round in 0..1) {                       // one that was just being started is there the second time
+                val parents = HashMap<Int, Int>()
+                for (dir in File("/proc").listFiles().orEmpty()) {
+                    val pid = dir.name.toIntOrNull() ?: continue
+                    if (runCatching { Os.readlink("$dir/exe") }.getOrNull()?.endsWith("/libvmrun.so") != true) continue       // the app's own
+                    parents[pid] = runCatching { File(dir, "stat").readText().substringAfterLast(") ").split(' ')[1].toInt() }.getOrDefault(0)
+                }
+                fun depth(pid: Int): Int { var n = 0; var p = pid; while (n < 64) { p = parents[p] ?: break; n++ }; return n }
+                val order = parents.keys.sortedBy(::depth)
+                for (pid in if (on) order else order.reversed()) runCatching { Os.kill(pid, if (on) OsConstants.SIGSTOP else OsConstants.SIGCONT) }
+                if (!on) return
+            }
+        }
+        private const val LOCKING = 1_200L          // for GNOME to lock before nothing moves any more
         fun pretend(on: Boolean) = current?.let { it.linux.handler.post { it.screen(on) } }
     }
 }

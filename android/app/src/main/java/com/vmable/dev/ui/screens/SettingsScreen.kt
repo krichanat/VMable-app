@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Security
@@ -78,6 +79,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vmable.dev.engine.Engine
 import com.vmable.dev.engine.NetworkMode
 import com.vmable.dev.engine.NicModel
+import com.vmable.dev.engine.PenMode
+import com.vmable.dev.engine.PenSlideLength
 import com.vmable.dev.engine.PerfProfile
 import com.vmable.dev.engine.TouchMode
 import com.vmable.dev.engine.VmConfig
@@ -96,6 +99,7 @@ enum class Section(@param:StringRes val title: Int, val icon: ImageVector, @para
     Input(R.string.set_input, Icons.Outlined.Keyboard, R.string.set_input_about),
     Gestures(R.string.gestures, Icons.Outlined.TouchApp, R.string.gestures_about),
     Language(R.string.language, Icons.Outlined.Language, R.string.language_about),
+    Login(R.string.login, Icons.Outlined.Lock, R.string.login_about),
     Camera(R.string.set_camera, Icons.Outlined.PhotoCamera, R.string.set_camera_about),
     About(R.string.about_ubuntu, Icons.Outlined.Info, R.string.about_ubuntu_about),
     Network(R.string.set_network, Icons.Outlined.Lan, R.string.set_network_about),
@@ -117,8 +121,8 @@ fun SettingsScreen(native: Boolean, open: Section? = null) {
     val nav = rememberListDetailPaneScaffoldNavigator<Section>()
     val scope = rememberCoroutineScope()
     // Nothing is emulated for a native Ubuntu, so there is no hardware to choose.
-    val own = listOf(Section.Language, Section.Display, Section.Gestures, Section.Input, Section.Integration, Section.Camera, Section.About)
-    val sections = if (native) own else Section.entries - Section.Language - Section.Gestures - Section.Camera - Section.About
+    val own = listOf(Section.Language, Section.Display, Section.Gestures, Section.Input, Section.Login, Section.Integration, Section.Camera, Section.About)
+    val sections = if (native) own else Section.entries - Section.Language - Section.Gestures - Section.Login - Section.Camera - Section.About
     LaunchedEffect(open) { if (open != null) nav.navigateTo(ListDetailPaneScaffoldRole.Detail, open) }
     val section = nav.currentDestination?.contentKey?.takeIf { it in sections } ?: sections.first()
     val both = nav.scaffoldValue[ListDetailPaneScaffoldRole.List] != PaneAdaptedValue.Hidden && nav.scaffoldValue[ListDetailPaneScaffoldRole.Detail] != PaneAdaptedValue.Hidden
@@ -170,6 +174,7 @@ fun SettingsScreen(native: Boolean, open: Section? = null) {
                             Section.Input -> InputSettings(vm, save)
                             Section.Gestures -> GestureSettings(vm, save)
                             Section.Language -> LanguagePage()
+                            Section.Login -> LoginPage()
                             Section.Camera -> CameraPage()
                             Section.About -> AboutUbuntu(vm)
                             Section.Network -> { NetworkSettings(vm, save); NetworkExtraSettings(vm, save) }
@@ -223,13 +228,16 @@ internal fun RadioRow(title: String, subtitle: String?, selected: Boolean, onSel
 }
 
 @Composable
-internal fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) = SwitchRow(title, subtitle, checked, true, onChange)
+
+@Composable
+internal fun SwitchRow(title: String, subtitle: String?, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 16.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        Switch(checked, onChange)
+        Switch(checked, onChange, enabled = enabled)
     }
 }
 
@@ -311,9 +319,24 @@ private fun InputSettings(vm: VmConfig, save: (VmConfig) -> Unit) {
             TouchMode.TRACKPAD -> R.string.set_trackpad_about
             TouchMode.DIRECT_POINTER -> R.string.set_pointer_about
         }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SwitchRow(stringResource(R.string.set_stylus), stringResource(R.string.set_stylus_about), i.stylusAsTouch) {
+        if (vm.engine != Engine.NATIVE) SwitchRow(stringResource(R.string.set_stylus), stringResource(R.string.set_stylus_about), i.stylusAsTouch) {
             save(vm.copy(input = i.copy(stylusAsTouch = it)))
         }
+    }
+    if (vm.engine == Engine.NATIVE) SectionCard(stringResource(R.string.pen)) {
+        Choice(listOf(PenMode.AUTO to stringResource(R.string.pen_auto), PenMode.FINGER to stringResource(R.string.pen_finger), PenMode.TABLET to stringResource(R.string.pen_tablet)), i.pen) {
+            save(vm.copy(input = i.copy(pen = it)))
+        }
+        Text(stringResource(when (i.pen) {
+            PenMode.AUTO -> R.string.pen_auto_about
+            PenMode.FINGER -> R.string.pen_finger_about
+            PenMode.TABLET -> R.string.pen_tablet_about
+        }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(stringResource(R.string.pen_slide), style = MaterialTheme.typography.titleMedium)
+        Choice(listOf(PenSlideLength.SHORT to stringResource(R.string.pen_slide_short), PenSlideLength.MEDIUM to stringResource(R.string.pen_slide_medium), PenSlideLength.LONG to stringResource(R.string.pen_slide_long)), i.penSlide) {
+            save(vm.copy(input = i.copy(penSlide = it)))
+        }
+        Text(stringResource(R.string.pen_slide_about), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     SectionCard(stringResource(R.string.set_mouse)) {
         SwitchRow(stringResource(R.string.set_capture), stringResource(R.string.set_capture_about), i.captureOnClick) {

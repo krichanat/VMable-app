@@ -58,6 +58,8 @@ data class InputConfig(
     val touchMode: TouchMode = TouchMode.NATIVE_TOUCH,
     val fingersAsMouse: Boolean = true,         // input/Fingers.kt: Ubuntu without a virtual machine; Windows does this itself
     val stylusAsTouch: Boolean = false,
+    val pen: PenMode = PenMode.AUTO,            // these two: Ubuntu without a virtual machine
+    val penSlide: PenSlideLength = PenSlideLength.MEDIUM,
     val captureOnClick: Boolean = true,
     val naturalScroll: Boolean = false,
     val releaseShortcut: String = "Ctrl+Alt+G",
@@ -137,6 +139,14 @@ enum class PerfProfile { BALANCED, MAXIMUM, ADAPTIVE }
 
 @Serializable
 enum class TouchMode { NATIVE_TOUCH, TRACKPAD, DIRECT_POINTER }
+
+/** AUTO: a drawing tablet's pen in programs for drawing and writing by hand, and like a finger in all others. */
+@Serializable
+enum class PenMode { AUTO, FINGER, TABLET }
+
+/** How hard a slide on the pen's barrel pushes the page, in mm a second. */
+@Serializable
+enum class PenSlideLength(val speed: Int) { SHORT(330), MEDIUM(500), LONG(750) }
 
 @Serializable
 data class VmConfig(
