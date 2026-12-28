@@ -8,7 +8,7 @@ The [README](../README.md) introduces both; this page has the details that a dev
 **From start to desktop**
 1. `VmService` (a foreground service) calls `LinuxSession.run()`, which starts `libvmrun.so --root files/u ... vmable-session`.
 2. `vmable-session` describes the virtual devices in `/sys` and `/run` (`vmable-devices`) and starts a system and a session D-Bus.
-3. It prints `@ready`. The app joins both buses as logind, UPower and the others, and answers with the keyring's password.
+3. It prints `@ready`. The app joins both buses as logind, GDM, UPower and the others, and answers with the keyring's password.
 4. Updates that were prepared with "Restart & Update" are installed now, if there are any (`@update N`).
 5. PipeWire, sound, camera, CUPS and the memory guard start, then gnome-shell with `libvmable-kms.so`.
 6. At the end the script stops everything that is left in its session. An end that nobody ordered opens the log page (`StopReports`).
@@ -40,6 +40,19 @@ the long side where the two sides have no useful common divisor (720x1604 become
 of modes. The EDID has another serial number when upright, so GNOME keeps settings for each orientation.
 
 **Refresh rate.** 60 Hz after 3 s without input, 120 Hz (or what the panel has) from the first touch. GNOME's Power Saver keeps 60.
+
+**Login.** The login page is GNOME's own lock screen over a desktop that is already loaded. GNOME offers one only when it finds
+`org.gnome.DisplayManager`, so `DisplayManager.kt` plays GDM and gives it a private D-Bus connection for each attempt. `Password.kt` sets the
+password with Ubuntu's `chpasswd` and checks it with `unix_chkpwd`. `login.js` in our GNOME extension keeps the on-screen keyboard alive while locked.
+Suspend (`Rest.kt`) locks, stops all of Ubuntu's programs with `SIGSTOP`, and lets go of the wake lock.
+
+**Pen.** `InputRouter.kt` decides: a finger in ordinary programs, or the virtual device "VMable Pen" (`Pen.kt`, `VK_PEN` in `native/kms`), which is
+a drawing tablet to libinput. `drawing.js` tells the app whether the window in front is a program for drawing, by its categories and name.
+The barrel of an OPPO Pencil 2 Pro is a Bluetooth mouse that sends one wheel notch per slide; `PenSlide.kt` turns that into a short glide with
+Android's `OverScroller`.
+
+**Batteries of other devices.** `Bluetooth.kt` reads them with `BluetoothDevice.getBatteryLevel()`, which is hidden from the SDK, and with the
+broadcast that Android sends when a level changes. `Power.kt` offers them as UPower devices. Where Android refuses, they are just missing.
 
 **Set-up.** `UbuntuSetup.kt` reads the ISO and its squashfs layers without mounting them (`SquashFs.kt`), adds `parts.tar`, and runs
 `vmable-setup`, which ends with `dpkg --verify`. After an update of the app, `refresh()` brings our newer files into an Ubuntu

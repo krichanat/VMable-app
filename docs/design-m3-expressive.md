@@ -1,6 +1,6 @@
 # VMable: design notes (Material 3 Expressive)
 
-Updated on 2026-12-27 for version 0.1.11 and the new icon. Sources read on 2026-11-29: m3.material.io (Expressive blog, motion physics, corner-radius scale,
+Updated on 2026-12-28 for version 0.1.14. Sources read on 2026-11-29: m3.material.io (Expressive blog, motion physics, corner-radius scale,
 navigation rail guidelines, breakpoints) and developer.android.com (Compose Material3 1.5.0 notes/API).
 
 ## Rules for this app (Material 3 Expressive ONLY)
@@ -34,7 +34,7 @@ navigation rail guidelines, breakpoints) and developer.android.com (Compose Mate
 ## Components in use
 WideNavigationRail, NavigationBar, PrimaryTabRow, ButtonGroup, SplitButtonLayout, MediumExtendedFloatingActionButton,
 HorizontalFloatingToolbar (on the desktop), VerticalFloatingToolbar (the camera's zoom on tablets), LinearWavyProgressIndicator, LoadingIndicator, ContainedLoadingIndicator,
-MaterialShapes (badges), MediumFlexibleTopAppBar (log page), NavigableListDetailPaneScaffold, LazyVerticalStaggeredGrid.
+SegmentedListItem, AlertDialog, OutlinedSecureTextField (Ubuntu's password), MaterialShapes (badges), MediumFlexibleTopAppBar (log page), NavigableListDetailPaneScaffold, LazyVerticalStaggeredGrid.
 
 ## App icon
 - Shape: a V of two round strokes that overlap, and a dot. The long stroke is the desktop, the short one the device, the dot the finger that

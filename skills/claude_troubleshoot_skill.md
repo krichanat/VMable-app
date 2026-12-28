@@ -95,6 +95,8 @@ VMable then opens a page with the reason and the log. "Copy log" / "คัดล
 | Three fingers take a screenshot, or do nothing | The maker of the device has a gesture of its own. The person turns it off in Android's settings |
 | Downloads in Ubuntu stop when the screen goes dark | "Keep working with the screen off" / "ให้ทำงานต่อเมื่อปิดจอ" in VMable's display settings. Android asks, the person decides |
 | Drive *Android* or a USB drive is missing | The page "Storage" / "ที่เก็บข้อมูล" leads to the permission. With it, every program in Ubuntu can read and change those files |
+| Ubuntu's password is forgotten or not accepted | In VMable: "Login and lock screen" / "ล็อกอินและหน้าจอล็อก", then "Remove Ubuntu's password" / "เอารหัสผ่านของ Ubuntu ออก". Android asks for the device's own lock, which the person enters. Their files stay |
+| The pen selects instead of scrolling, or scrolls instead of drawing | Settings → "Input" / "การควบคุม", under "Pen" / "ปากกา": "Automatic" / "อัตโนมัติ", "Like a finger" / "เหมือนนิ้ว" or "For drawing" / "สำหรับวาด" |
 | The mouse is stuck in Ubuntu | *Capture* is on. Press Back to free it |
 | A program does not open | Start it from the Terminal and read its last lines. Snaps, FUSE, Docker and programs for PC processors can't work |
 | Wi-Fi is on, but Ubuntu shows no network | Turn Wi-Fi off and on in Android. If adb runs over Wi-Fi, the connection is lost |

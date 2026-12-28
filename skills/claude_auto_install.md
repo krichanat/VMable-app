@@ -265,7 +265,7 @@ Offer this, don't do all of it. To leave the desktop without ending Ubuntu, pres
 
 **Language.** Ubuntu speaks English at first. "Language" / "ภาษา" on the Ubuntu page has about 50 others. The desktop uses it from its next start.
 
-**Password.** Ubuntu opens by itself at first. "Login and lock screen" / "ล็อกอินและหน้าจอล็อก" on the Ubuntu page sets a password; from then on there is a login page. The same page changes or removes it and has switches for automatic login and for the lock screen. The person types the password, never you.
+**Password.** Ubuntu opens by itself at first. "Login and lock screen" / "ล็อกอินและหน้าจอล็อก" on the Ubuntu page sets a password; from then on there is a login page. The same page changes or removes it and has switches for automatic login and for the lock screen. The person types the password, never you. This part is new and not fully tested: suggest a backup of important files first.
 
 **Looks.** Pointers, icons and extensions from step 7 can be changed at any time on the page "Customize" / "ปรับแต่ง", with pictures of everything. Add extensions one at a time, so that it is clear which one did what. "Update automatically" / "อัปเดตอัตโนมัติ" keeps them new, once a day on Wi-Fi.
 

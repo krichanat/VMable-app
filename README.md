@@ -42,6 +42,10 @@ VMable คือแอป Android ที่เอา **Ubuntu Desktop 26.10 ต�
 **ท่านิ้ว:** แตะค้างแล้วปล่อย = คลิกขวา, แตะค้างแล้วลาก = ย้ายของหรือลากคลุม, แตะแล้วแตะซ้ำลาก = เลือกข้อความ,
 สองนิ้วเลื่อน = ล้อเมาส์, สามนิ้วแตะ = ย้อนกลับ, สามนิ้วขึ้น = ดูทุกหน้าต่าง, สามนิ้วซ้าย/ขวา = เปลี่ยนเดสก์ท็อป
 
+**ปากกา:** ลากเพื่อเลื่อน แตะเพื่อคลิก กดปุ่มปากกาค้างแล้วลากเพื่อคลุมดำ ในโปรแกรมวาดหรือจดจะเป็นเมาส์ปากกาที่มีแรงกด ปรับได้ใน การตั้งค่า > การควบคุม
+
+**รหัสผ่าน:** ตอนแรก Ubuntu เปิดเข้าได้เลย ตั้งรหัสได้ใน การตั้งค่า > ล็อกอินและหน้าจอล็อก แล้วจะมีหน้า login ส่วนนี้[ยังทดสอบไม่ครบ](#known-limits) สำรองไฟล์สำคัญก่อนตั้ง
+
 หมุนเครื่องได้ จอ Ubuntu เปลี่ยนเป็นแนวตั้งหรือแนวนอนเต็มจอตามให้ แอปมีทั้งภาษาไทยและอังกฤษ และไม่มีโฆษณา
 
 ---
@@ -64,7 +68,7 @@ VMable คือแอป Android ที่เอา **Ubuntu Desktop 26.10 ต�
 | **Storage** | A size for Ubuntu's disk, more disks beside it, USB drives, memory cards and the files of Android itself (drive "Android") in Files |
 | **With Android** | Shared clipboard (text and pictures), notifications both ways, music controls both ways, "Share" from any Android app to Ubuntu, files and links from Ubuntu to Android's apps, and, with a button on the Apps page, Android's apps in GNOME's list. The other switches are in Settings, Integration |
 | **Pen** | In programs for drawing and handwriting a drawing tablet: pressure, tilt, hovering, the eraser and the buttons. In all others it scrolls and taps like a finger; with its button held, dragging selects and a tap right-clicks. A slide on the barrel of an OPPO Pencil 2 Pro moves the page |
-| **Login** | A password of your own, GNOME's login page at the start and after Log Out, lock screen, Log Out and Suspend in GNOME's power menu. Automatic login and the lock screen have switches in Settings |
+| **Login** | Log Out, Lock and Suspend in GNOME's power menu, and a password if you want one: GNOME's login page then asks for it at the start, after Log Out and after a lock. Automatic login and the lock screen have switches in Settings, Login and lock screen. Not fully tested yet, see [Known limits](#known-limits) |
 | **Printing** | CUPS, and network printers that announce themselves |
 | **Screen off** | Ubuntu rests like a closed laptop, unless it plays sound, downloads, computes, or was asked not to |
 
@@ -76,7 +80,8 @@ Google makes Android Studio for Linux on PC processors only. The app replaces it
 ones for ARM, so that projects open; the tools that build an app (aapt2 and others) exist for PC processors only.
 
 The **Customize** page has pointers, icons and GNOME extensions, with pictures. They come from their makers' releases on GitHub and
-from extensions.gnome.org, always in the newest version, and are updated once a day if that is wanted.
+from extensions.gnome.org, always in the newest version, and are updated once a day if that is wanted. Coverflow Alt-Tab and GSConnect have a **Fix** button there, for bugs in
+their own versions.
 
 **Numbers from the OPPO Pad 3 Pro** (single measurements, December 2026):
 
@@ -163,6 +168,17 @@ page with the reason and the log, and a button that copies it.
 The small button on the desktop opens a toolbar with keyboards and input modes. *Hidden* leaves nothing of VMable on the screen
 and uses GNOME's keyboard. *Capture* gives connected mice and keyboards to Ubuntu alone.
 
+### Pen
+
+| Do | Get |
+|---|---|
+| Drag / tap | Scroll / click, as with a finger |
+| Hold the pen's button and drag / tap | Select / right-click |
+| Slide on the barrel (OPPO Pencil 2 Pro) | The page moves by a fixed length: the pen tells the direction only, not how far the finger went |
+| Draw in a program for drawing or handwriting, such as Krita or Xournal++ | Strokes with pressure and tilt |
+
+*Settings, Input, Pen* can keep the pen a finger or a drawing tablet in every program, and sets how far a slide goes.
+
 ### Keyboard and touchpad
 
 A touchpad on a keyboard cover is a real touchpad in Ubuntu: GNOME sets its speed, two fingers scroll and three fingers open the
@@ -247,7 +263,7 @@ Vulkan driver.
 
 There is no systemd. [`vmable-session`](native/guest/usr/local/bin/vmable-session) starts D-Bus, PipeWire and GNOME. The app
 then joins Ubuntu's buses with a small D-Bus implementation of its own ([`DBus.kt`](android/app/src/main/java/com/vmable/dev/linux/DBus.kt))
-and answers for the services that need a real PC: logind, UPower, power profiles, NetworkManager, BlueZ, GeoClue, UDisks2,
+and answers for the services that need a real PC: logind, GNOME's login manager, UPower, power profiles, NetworkManager, BlueZ, GeoClue, UDisks2,
 polkit, RealtimeKit, Accounts, and the ones for host name, time and language. What Android lets no app do, such as joining a
 Wi-Fi network, opens Android's own panel on top of the desktop.
 
@@ -261,7 +277,7 @@ result. Left out are the kernel's modules and firmware, the boot files and snapd
 
 - **Android's app sandbox is the wall.** All of Ubuntu lives inside it, with the permissions of one ordinary app. It cannot reach
   other apps or the system.
-- **Inside Ubuntu there are no walls.** Everything runs as the same Android user. `sudo` asks for no password and gives no real
+- **Inside Ubuntu there are no walls.** Everything runs as the same Android user. `sudo` asks for no password, even if Ubuntu has one, and gives no real
   power; it only makes programs believe they are root. polkit always says yes.
 - **The sandboxes of Chrome and Flatpak are weaker than on a PC.** Android allows no namespaces. vmrun and the stand-in for
   `bwrap` ([`native/box`](native/box/bwrap.c)) *tell* a program that it is locked in, and show it other files. Its system call
@@ -269,6 +285,7 @@ result. Left out are the kernel's modules and firmware, the boot files and snapd
 - **Downloads:** the Ubuntu image and WPS Office are pinned by SHA-256 in the source. Other packages come from signed archives.
 - **The password of Ubuntu** (optional) is a normal Linux one: a hash in `/etc/shadow`, checked by Ubuntu's own `unix_chkpwd`. It
   keeps people out of the desktop while the device is unlocked. It does not encrypt the files; Android does that.
+  Whoever can unlock the device can remove it in the app, which is also the way out if you forgot it.
 - **Passwords** that programs save are in GNOME's keyring. It opens with a random password that is encrypted with a key from
   Android's key store.
 - VMable has no ads and sends no usage data.
@@ -278,7 +295,8 @@ result. Left out are the kernel's modules and firmware, the boot files and snapd
 **Android does not allow it, or the kernel lacks it**
 
 - Snaps, FUSE, mounting anything, network ports below 1024.
-- Turning Wi-Fi or Bluetooth on or off without Android asking; putting the device to sleep; the Home and Power buttons.
+- Turning Wi-Fi or Bluetooth on or off without Android asking; putting the device to sleep (Suspend stops Ubuntu's programs, and Android
+  darkens the screen in its own time); the Home and Power buttons.
 - Formatting or partitioning a drive, and drives that Android itself cannot read, such as ext4.
 - GPU clock and load in system monitors.
 
@@ -290,8 +308,15 @@ result. Left out are the kernel's modules and firmware, the boot files and snapd
 - `df` does not list the extra disks unless it is given their path.
 
 **Written, but not tried with the real thing:** turning the device by hand, a physical printer, a USB stick
-or SSD, a pen.
+or SSD, a pen in a drawing program, its buttons, the batteries of headphones and speakers.
 The replacements used so far were simulated displays, a printer simulator, simulated pen strokes, and the device's own storage.
+
+**Tried in part:** the password. A wrong one, locking, logging out and Suspend were tried on the device. Not tried since the last change:
+signing in with the right password, changing or removing it in the app, automatic login, and locking together with Android. Back up
+important files before you set one.
+
+**Tried in part:** the pen. What the OPPO Pencil 2 Pro sends was measured with the real one; scrolling with its tip and barrel was only
+tried with simulated input since then.
 
 **Tried in part:** a monitor on a cable. GNOME sees it as a separate second screen, but behind it was a capture card that showed only
 black, so nobody has seen the picture yet.
@@ -350,7 +375,7 @@ These need a debug build on a device that is connected with `adb`. With more tha
 | Test | What it covers |
 |---|---|
 | `scripts/check-public.py` | Private data, dead links, missing translations, and whether the labels in `skills/` are those of the app |
-| `cd android && ./gradlew :app:testDebugUnitTest` | Finger gestures, typing, squashfs, screen shapes |
+| `cd android && ./gradlew :app:testDebugUnitTest` | Finger gestures, typing, passwords, languages, the Customize page, sharing, the camera's settings and zoom, squashfs, screen shapes |
 | `scripts/dev/e2e/run.sh desktop` | The app's real code against a real GNOME and real programs, on the PC without a device |
 | `scripts/dev/monitor.sh` | A second monitor for the device, as a window on the PC, over a cable or Wi-Fi. Needs `ffplay` |
 | `scripts/dev/e2e/run.sh pictures` | Pictures of the app's pages on a tablet and a phone, in Thai and English |
