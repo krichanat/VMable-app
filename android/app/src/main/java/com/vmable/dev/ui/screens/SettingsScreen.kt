@@ -117,7 +117,7 @@ fun SettingsScreen(native: Boolean, open: Section? = null) {
     val nav = rememberListDetailPaneScaffoldNavigator<Section>()
     val scope = rememberCoroutineScope()
     // Nothing is emulated for a native Ubuntu, so there is no hardware to choose.
-    val own = listOf(Section.Language, Section.Display, Section.Gestures, Section.Input, Section.Camera, Section.About)
+    val own = listOf(Section.Language, Section.Display, Section.Gestures, Section.Input, Section.Integration, Section.Camera, Section.About)
     val sections = if (native) own else Section.entries - Section.Language - Section.Gestures - Section.Camera - Section.About
     LaunchedEffect(open) { if (open != null) nav.navigateTo(ListDetailPaneScaffoldRole.Detail, open) }
     val section = nav.currentDestination?.contentKey?.takeIf { it in sections } ?: sections.first()
@@ -135,7 +135,7 @@ fun SettingsScreen(native: Boolean, open: Section? = null) {
                             val sel = both && s == section
                             ListItem(
                                 headlineContent = { Text(stringResource(s.title), style = MaterialTheme.typography.titleMedium) },
-                                supportingContent = { Text(stringResource(if (native && s == Section.Display) R.string.set_display_about_native else s.summary)) },
+                                supportingContent = { Text(stringResource(when { native && s == Section.Display -> R.string.set_display_about_native; native && s == Section.Integration -> R.string.share_about; else -> s.summary })) },
                                 leadingContent = { Icon(s.icon, null) },
                                 colors = ListItemDefaults.colors(
                                     containerColor = if (sel) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
@@ -175,7 +175,7 @@ fun SettingsScreen(native: Boolean, open: Section? = null) {
                             Section.Network -> { NetworkSettings(vm, save); NetworkExtraSettings(vm, save) }
                             Section.Usb -> { UsbExtraSettings(vm, save); UsbSettings(vm, save) }
                             Section.Firmware -> FirmwareSettings(vm, save)
-                            Section.Integration -> IntegrationSettings(vm, save)
+                            Section.Integration -> if (native) SharingPage() else IntegrationSettings(vm, save)
                             Section.Power -> PowerSettings(vm, save)
                             Section.Advanced -> AdvancedSettings(vm, save)
                         }

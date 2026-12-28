@@ -40,6 +40,8 @@ class VmableApp : Application() {
         private set
     lateinit var languages: com.vmable.dev.linux.Languages
         private set
+    lateinit var sharing: com.vmable.dev.linux.Sharing
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -55,6 +57,7 @@ class VmableApp : Application() {
         camera = com.vmable.dev.linux.CameraSettings(this)
         looks = com.vmable.dev.linux.Looks(this)
         languages = com.vmable.dev.linux.Languages(this)
+        sharing = com.vmable.dev.linux.Sharing(this)
         controller.scope.launch(Dispatchers.IO) {
             reports.load()      // first: no machine can start before the list of them is there
             repo.load()

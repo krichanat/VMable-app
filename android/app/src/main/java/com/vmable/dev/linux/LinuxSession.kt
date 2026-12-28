@@ -57,6 +57,9 @@ class LinuxSession(val context: Context, private val log: (String) -> Unit) {
     /** Android's keyboard for Ubuntu's text fields. */
     val text = TextInput()
     val cameras = Cameras(this)
+    /** The clipboard, notifications, files and links. */
+    val together = Together(this)
+    val androidApps = AndroidApps(this) { together.folder(it) }
 
     /**
      * Permissions to ask the user for. Asked when something in Ubuntu first needs them, once per session and in two
@@ -184,7 +187,7 @@ class LinuxSession(val context: Context, private val log: (String) -> Unit) {
         val session = Bus("$root/run/user/${android.os.Process.myUid()}/bus", "session").also { buses += it }
         val login = Login(this); val gnome = GnomeSession(this); val discovery = Discovery(this)
         for (s in listOf(login, gnome, Policy(), Priorities(), Machine(this), Accounts(this), Battery(this), PowerProfiles(this), Networks(this),
-            Bluetooth(this), Sound(this), cameras, VideoChip(this), Geo(this), Usage(this), Drives(this), text, discovery, Rest(this, discovery::quit) { login.inhibited() || gnome.inhibited() })) {
+            Bluetooth(this), Sound(this), cameras, VideoChip(this), Geo(this), Usage(this), Drives(this), together, androidApps, Media(this, androidApps), text, discovery, Rest(this, discovery::quit, login) { login.inhibited() || gnome.inhibited() })) {
             runCatching { s.start(system, session); running += s }
                 .onFailure { Log.w(TAG, "${s.javaClass.simpleName} did not start", it) }
         }

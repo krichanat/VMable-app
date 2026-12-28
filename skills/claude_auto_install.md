@@ -175,6 +175,7 @@ Ask two things first.
 | Android Studio | 4.5 GB | no |
 | Git | 50 MB | no |
 | adb | 10 MB | no |
+| Kdenlive, RustDesk, Hugin, Xpano, ghq, rustup, scrcpy, yt-dlp, Starship, fastfetch | 3 MB to 1 GB | no |
 
 A good start is GNOME Software, Chrome and Camera. Suggest leaving out WPS Office and Trayscale unless they need them: those two take 6 GB. Android Studio has terms of Google that the person has to accept.
 

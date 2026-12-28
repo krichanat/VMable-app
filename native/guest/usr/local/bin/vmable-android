@@ -1,0 +1,32 @@
+#!/usr/bin/python3 -I
+"""Hands files and links to Android:  vmable-android open|share FILE_OR_LINK...
+Starts one of Android's apps:       vmable-android app NAME
+
+"open": with the app that Android has for it. "share": Android asks who gets it. The app's end is linux/Together.kt.
+"""
+import os
+import sys
+
+from gi.repository import Gio, GLib
+
+if len(sys.argv) < 3 or sys.argv[1] not in ("open", "share", "app"):
+    sys.exit(__doc__)
+
+
+def address(arg):
+    file = Gio.File.new_for_commandline_arg(arg)
+    path = file.get_path()
+    return arg if path is None else GLib.filename_to_uri(os.path.realpath(path))
+
+
+if sys.argv[1] == "app":
+    what = "Launch", GLib.Variant("(s)", (sys.argv[2],))
+else:
+    what = "Hand", GLib.Variant("(asb)", ([address(a) for a in sys.argv[2:]], sys.argv[1] == "share"))
+
+try:
+    Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+        "com.vmable.Desktop", "/com/vmable/Together", "com.vmable.Together", *what, None, Gio.DBusCallFlags.NO_AUTO_START, 10000)
+except GLib.Error as e:
+    Gio.DBusError.strip_remote_error(e)
+    os.execvp("notify-send", ["notify-send", "-a", "Android", "-i", "phone", "Android", e.message])

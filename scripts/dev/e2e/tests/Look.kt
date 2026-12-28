@@ -102,6 +102,17 @@ class Look(name: String, qualifiers: String) : Shots(name, qualifiers) {
         state.value = Languages.State(setOf("en_US", "th_TH"), chosen = "th_TH", used = "en_US"); shot("language-restart")
     }
 
+    /** What Android and Ubuntu share: not allowed yet by Android, then allowed. */
+    @Test fun sharing() {
+        File(app.filesDir, "u/.vmable").mkdirs()
+        kotlinx.coroutines.runBlocking { app.repo.load() }
+        ActivityScenario.launch(MainActivity::class.java)
+        settle(); tap(R.string.nav_settings)
+        if (rule.onAllNodesWithText(app.getString(R.string.set_integration)).fetchSemanticsNodes().isEmpty()) return      // below the edge on a phone that lies
+        tap(R.string.set_integration); shot("sharing")
+        app.sharing.fromAndroid.set(true); shot("sharing-asked")
+    }
+
     @Test fun cards() {
         File(app.filesDir, "u/.vmable").mkdirs()
         kotlinx.coroutines.runBlocking { app.repo.load() }

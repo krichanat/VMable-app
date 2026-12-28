@@ -111,7 +111,7 @@ abstract class Desktop {
         app.controller.update { it.copy(vmId = "ubuntu", phase = VmPhase.RUNNING, pid = 4242) }
         ActivityScenario.launch(VmDisplayActivity::class.java).onActivity { activity = it }
         surface = field("surface"); router = field("router"); wait(500)
-        val bus = Bus(nest.path + "/run/bus", "session"); session.text.start(bus, bus)
+        val bus = Bus(nest.path + "/run/bus", "session"); session.together.start(bus, bus); session.text.start(bus, bus)
         surface.layout(0, 0, 3000, 2120)
     }
     protected fun over() { println("end: ${bad.size} bad"); Assert.assertEquals(emptyList<String>(), bad) }

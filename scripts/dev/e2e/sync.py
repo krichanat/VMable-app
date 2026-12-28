@@ -116,6 +116,8 @@ class LocalSocket {
 # ---------------------------------------------------------------- what Robolectric does not have
 change(f"{SRC}/ui/display/VmDisplayActivity.kt", ("private fun askRefreshRate(want: Float) {", "private fun askRefreshRate(want: Float) { if (runCatching { display }.isFailure) return"))
 change(f"{SRC}/linux/LinuxSession.kt", ('File("/data/data/${context.packageName}/files/u")', 'File(context.filesDir, "u")'))
+# GNOME leaves out a launcher whose program is not there
+change(f"{SRC}/linux/AndroidApps.kt", ("Exec=/usr/local/bin/vmable-android", f"Exec={R}/native/guest/usr/local/bin/vmable-android"))
 change(f"{SRC}/host/HostMonitor.kt", ('''        context.getSystemService(PowerManager::class.java)
             .addThermalStatusListener(context.mainExecutor) { status -> governor.tick(lastHeadroom, status) }
 ''', "        runCatching { context.getSystemService(PowerManager::class.java).addThermalStatusListener(context.mainExecutor) { status -> governor.tick(lastHeadroom, status) } }\n"))

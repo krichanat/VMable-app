@@ -40,7 +40,7 @@ class DBusError(val name: String, message: String) : Exception(message) {
 class Message(
     val type: Int, val flags: Int, val serial: Int, val replySerial: Int,
     val path: String?, val iface: String?, val member: String?, val error: String?,
-    val sender: String?, val args: List<Any>,
+    val sender: String?, val args: List<Any>, val tooLong: Boolean = false,
 ) {
     companion object { const val CALL = 1; const val RETURN = 2; const val ERROR = 3; const val SIGNAL = 4 }
 }
@@ -190,12 +190,16 @@ class Interface(val name: String) {
     internal val methods = LinkedHashMap<String, Method>()
     internal val signals = LinkedHashMap<String, String>()
     internal val setters = HashMap<String, (Any) -> Unit>()
+    internal val lives = HashMap<String, () -> Any>()
     val props = LinkedHashMap<String, Variant>()
 
     fun prop(name: String, sig: String, value: Any, set: ((Any) -> Unit)? = null) {
         props[name] = Variant(sig, value)
         if (set != null) setters[name] = set
     }
+    /** One that is worked out when somebody asks. */
+    fun live(name: String, sig: String, value: () -> Any) { props[name] = Variant(sig, 0L); lives[name] = value }
+    internal fun now(name: String): Variant? = synchronized(props) { props[name] }?.let { p -> lives[name]?.let { Variant(p.sig, it()) } ?: p }
     fun method(name: String, input: String = "", output: String = "", handler: Handler) {
         methods[name] = Method(input, output, handler)
     }
@@ -361,20 +365,25 @@ class Bus(socketPath: String, private val label: String) : Closeable {
         fun u32(at: Int) = (0 until 4).sumOf { (head[at + it].toInt() and 0xff) shl (8 * it) }
         val fieldsEnd = 16 + u32(12)
         val bodyAt = (fieldsEnd + 7) / 8 * 8
-        val all = head.copyOf(bodyAt + u32(4))
+        val length = u32(4)
+        if (bodyAt !in 16..MOST_HEAD || length < 0) throw IOException("not a message")
+        // Nothing that is said to this app is that long. It is passed over, so that no program can fill the app's memory.
+        val tooLong = length > MOST
+        val all = head.copyOf(if (tooLong) bodyAt else bodyAt + length)
         input.readFully(all, 16, all.size - 16)
+        if (tooLong) input.skipNBytes(length.toLong())
         val fields = HashMap<Int, Any>()
         Reader(all, 12, emptyArray()).let { r -> for (f in r.value("a(yv)") as List<*>) { f as List<*>; fields[f[0] as Int] = (f[1] as Variant).value } }
         val fds = if (fields.containsKey(9)) socket.ancillaryFileDescriptors ?: emptyArray() else emptyArray()
-        val args = Reader(all, bodyAt, fds).values(fields[8] as String? ?: "")
+        val args = if (tooLong) emptyList() else Reader(all, bodyAt, fds).values(fields[8] as String? ?: "")
         return Message(head[1].toInt(), head[2].toInt(), u32(8), (fields[5] as Long? ?: 0).toInt(), fields[1] as String?, fields[2] as String?,
-            fields[3] as String?, fields[4] as String?, fields[7] as String?, args)
+            fields[3] as String?, fields[4] as String?, fields[7] as String?, args, tooLong)
     }
 
     private fun handle(m: Message) {
         when (m.type) {
-            Message.RETURN, Message.ERROR -> waiting.remove(m.replySerial)?.complete(m)
-            Message.SIGNAL -> for ((test, then) in watchers) if (test(m)) runCatching { then(m) }.onFailure { Log.w(TAG, "signal ${m.member}", it) }
+            Message.RETURN, Message.ERROR -> waiting.remove(m.replySerial)?.let { if (m.tooLong) it.completeExceptionally(IOException("answer too long")) else it.complete(m) }
+            Message.SIGNAL -> if (!m.tooLong) for ((test, then) in watchers) if (test(m)) runCatching { then(m) }.onFailure { Log.w(TAG, "signal ${m.member}", it) }
             Message.CALL -> {
                 val answer = runCatching { answer(m) }
                 if (m.flags and 1 != 0) return
@@ -392,6 +401,7 @@ class Bus(socketPath: String, private val label: String) : Closeable {
     }
 
     private fun answer(m: Message): Pair<String, List<Any>> {
+        if (m.tooLong) throw DBusError("org.freedesktop.DBus.Error.LimitsExceeded", "message too long")
         val path = m.path ?: "/"
         val o = objects[path]
         val member = m.member.orEmpty()
@@ -413,10 +423,10 @@ class Bus(socketPath: String, private val label: String) : Closeable {
     private fun property(m: Message, o: BusObject): Pair<String, List<Any>> {
         val i = o.interfaces[m.args[0] as String]
             ?: return if (m.member == "GetAll") "a{sv}" to listOf(emptyMap<String, Variant>()) else throw DBusError.invalidArgs("no interface ${m.args[0]}")
-        fun known(name: Any) = synchronized(i.props) { i.props[name] }
+        fun known(name: Any) = i.now(name as String)
             ?: throw DBusError("org.freedesktop.DBus.Error.UnknownProperty", "No property $name")
         return when (m.member) {
-            "GetAll" -> "a{sv}" to listOf(synchronized(i.props) { LinkedHashMap(i.props) })
+            "GetAll" -> "a{sv}" to listOf(synchronized(i.props) { i.props.keys.toList() }.associateWith { i.now(it)!! })
             "Get" -> "v" to listOf(known(m.args[1]))
             "Set" -> {
                 known(m.args[1])
@@ -461,6 +471,8 @@ class Bus(socketPath: String, private val label: String) : Closeable {
 
     companion object {
         private const val TAG = "VMableDBus"
+        private const val MOST = 16 shl 20
+        private const val MOST_HEAD = 1 shl 20
         const val PROPERTIES = "org.freedesktop.DBus.Properties"
         const val OBJECT_MANAGER = "org.freedesktop.DBus.ObjectManager"
     }

@@ -153,6 +153,9 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
 
     /** Ubuntu running natively: no socket to wait for, the screen is in this process. */
     private suspend fun showNative(linux: LinuxSession) = coroutineScope {
+        linux.together.visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        linux.together.focus(hasWindowFocus())
+        linux.together.pressed(intent)
         surface.holder.surface?.takeIf { it.isValid }?.let { NativeBridge.setSurface(it) }
         surface.display?.let { linux.windowIs(it, surface.width, surface.height) }
         NativeBridge.tabletMode(router.focus.value == InputFocus.HIDDEN)
@@ -274,7 +277,8 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
         if (!hasFocus) router.releaseEverything()
         if (hasFocus) captureFor(router.focus.value)      // Android ended it with the focus
         // Android only lets the focused app read the clipboard: hand it to Windows now.
-        if (hasFocus) app.clipboard.pushAndroidClipboard()
+        if (hasFocus && !native) app.clipboard.pushAndroidClipboard()
+        together?.focus(hasFocus)
     }
 
     @SuppressLint("RestrictedApi")          // the ones above are androidx's own
@@ -296,6 +300,14 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
         if (!native) getSystemService(GameManager::class.java)?.setGameState(
             GameState(false, GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE))
     }
+
+    private val together get() = LinuxSession.current.value?.together
+
+    override fun onStart() { super.onStart(); together?.visible = true }
+    override fun onStop() { together?.visible = false; super.onStop() }
+
+    /** Through a notification of Ubuntu's. */
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); together?.pressed(intent) }
 
     override fun onPause() {
         getSystemService(GameManager::class.java)?.setGameState(GameState(false, GameState.MODE_NONE))

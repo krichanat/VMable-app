@@ -620,6 +620,16 @@
     <string name="app_studio">Google\'s tools for Android apps, with JetBrains\' Java for ARM. Opens and edits projects. Google makes the tools that build apps for PC processors only</string>
     <string name="app_git">Versions of your code, for the terminal and editors</string>
     <string name="app_adb">Reaches Android devices from the terminal, over Wi-Fi</string>
+    <string name="app_kdenlive">Video editing</string>
+    <string name="app_rustdesk">Remote control of another computer, like TeamViewer</string>
+    <string name="app_hugin">Stitches photos into a panorama, with every setting</string>
+    <string name="app_xpano">Finds panoramas among your photos and stitches them</string>
+    <string name="app_ghq">Keeps Git repositories in one tidy folder. For the Terminal</string>
+    <string name="app_rustup">Rust for programmers. After it, type rustup default stable in Terminal</string>
+    <string name="app_scrcpy">Shows and controls another Android device over Wi-Fi. Starts in the Terminal</string>
+    <string name="app_yt_dlp">Saves videos from websites. For the Terminal</string>
+    <string name="app_starship">A prettier prompt in the Terminal, with the folder and Git branch</string>
+    <string name="app_fastfetch">Shows this system in the Terminal, with Ubuntu\'s logo</string>
     <string name="studio_terms">Android Studio comes from Google. By installing it, you agree to Google\'s Android Software Development Kit License Agreement.</string>
     <string name="studio_terms_read">Read the terms</string>
     <string name="studio_terms_agree">Agree and install</string>
@@ -648,6 +658,8 @@
     <string name="look_auto_about">Once a day on Wi-Fi, when VMable is opened</string>
     <string name="look_checked">Checked %1$s</string>
     <string name="ext_dash_to_dock">A dock with your apps that is always there</string>
+    <string name="ext_media">Music controls in the top bar, and lyrics looked up online</string>
+    <string name="ext_gsconnect">Connects your phone: files, messages, notifications. Needs the KDE Connect app there and the same Wi-Fi</string>
     <string name="ext_burn_my_windows">Windows open and close with effects such as fire</string>
     <string name="ext_coverflow">Alt+Tab leafs through windows in 3D</string>
     <string name="ext_clipboard">Keeps what you copied, in the top bar</string>
@@ -659,5 +671,46 @@
     <plurals name="link_apps">
         <item quantity="one">%1$d installed</item>
         <item quantity="other">%1$d installed</item>
+    </plurals>
+    <string name="share_about">Clipboard, notifications, music, files</string>
+    <string name="share_target" translatable="false">Ubuntu (VMable)</string>
+    <string name="channel_ubuntu">Notifications from Ubuntu</string>
+    <string name="share_clipboard">Clipboard</string>
+    <string name="share_clipboard_on">Shared clipboard</string>
+    <string name="share_clipboard_about">Copy text or a picture in Android and paste it in Ubuntu, or the other way round. Passwords that an app marks as secret stay where they are.</string>
+    <string name="share_notifications">Notifications</string>
+    <string name="share_from_android">Android\'s in Ubuntu</string>
+    <string name="share_from_android_about">In GNOME\'s list, with their buttons. Closing one closes it in both. Android asks you to allow it first.</string>
+    <string name="share_restricted">Android has not allowed it yet. If its page says \"Restricted setting\", open App info of VMable, then the menu at the top right, and choose \"Allow restricted settings\".</string>
+    <string name="share_choose_apps">Choose apps</string>
+    <string name="share_to_android">Ubuntu\'s in Android</string>
+    <string name="share_to_android_about">While the desktop is not on the screen</string>
+    <string name="share_files_links">Files and links</string>
+    <string name="share_open">Open in Android from Ubuntu</string>
+    <string name="share_open_about">In Ubuntu\'s Files, right-click, Open With: \"Open in Android\" or \"Share to Android\"</string>
+    <string name="share_browser">Ubuntu as a browser</string>
+    <string name="share_browser_about">VMable is then in Android\'s list of browsers, and links open in Ubuntu\'s</string>
+    <string name="share_sheet_about">From Android to Ubuntu: press Share in any app and choose Ubuntu (VMable). Files go into the Downloads folder, links open in the browser, other text goes to the clipboard.</string>
+    <string name="share_off">Turned off in VMable\'s settings</string>
+    <string name="share_nothing">There was nothing to share</string>
+    <string name="share_not_running">Start Ubuntu first, then share it again</string>
+    <string name="share_copied">Copied. Paste it in Ubuntu</string>
+    <string name="share_not_copied">Ubuntu has this text already, or it is too long</string>
+    <string name="share_failed">Could not be copied: %1$s</string>
+    <string name="share_copying">Copying to Ubuntu</string>
+    <string name="channel_media">Music and videos in Ubuntu</string>
+    <string name="share_media">Music and videos</string>
+    <string name="share_media_on">Shared controls</string>
+    <string name="share_media_about">Pause what plays in Ubuntu from Android\'s quick settings or lock screen, and what plays in Android from GNOME\'s calendar</string>
+    <string name="share_media_allow">For Android\'s players, allow VMable to read notifications. Android has no smaller permission for it.</string>
+    <string name="share_allow">Allow</string>
+    <string name="share_apps">Android\'s apps in Ubuntu</string>
+    <string name="share_apps_about">Puts a folder named Android into the list of apps in Ubuntu. Leave it out to keep that list short. The apps open in Android.</string>
+    <string name="share_apps_add">Add to Ubuntu</string>
+    <string name="share_apps_remove">Remove from Ubuntu</string>
+    <string name="share_no_app">Android cannot start this app</string>
+    <plurals name="share_files">
+        <item quantity="one">%1$d file is in Ubuntu\'s %2$s</item>
+        <item quantity="other">%1$d files are in Ubuntu\'s %2$s</item>
     </plurals>
 </resources>

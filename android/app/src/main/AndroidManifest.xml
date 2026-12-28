@@ -41,6 +41,14 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
 
+    <!-- The names and icons of apps whose notifications are shown in Ubuntu -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".VmableApp"
         android:allowBackup="false"
@@ -93,6 +101,61 @@
             android:launchMode="singleTop"
             android:parentActivityName=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density" />
+
+        <!-- VMable in Android's share sheet: files, links and text for Ubuntu. -->
+        <activity
+            android:name=".ui.ShareActivity"
+            android:exported="true"
+            android:label="@string/share_target"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.VMable.Share"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Links of Android's open in Ubuntu's browser: only if the user turns it on (linux/Sharing.kt). -->
+        <activity-alias
+            android:name=".ui.LinksToUbuntu"
+            android:targetActivity=".ui.ShareActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/share_target">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+        </activity-alias>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_files" />
+        </provider>
+
+        <!-- Android's notifications in Ubuntu. The user allows it on Android's own page; bound only while Ubuntu runs. -->
+        <service
+            android:name=".linux.Notices"
+            android:exported="false"
+            android:label="@string/share_target"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data android:name="android.service.notification.default_autobind_listenerservice" android:value="false" />
+            <meta-data android:name="android.service.notification.default_filter_types" android:value="conversations|alerting" />
+            <meta-data android:name="android.service.notification.disabled_filter_types" android:value="ongoing" />
+        </service>
 
         <service
             android:name=".engine.VmService"

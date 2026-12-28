@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files that Ubuntu can hand to an Android app, one by one (linux/Together.kt): its own, those on disks made in the app, and Android's
+     shared storage and USB drives, and pictures that were copied in Ubuntu. Nobody can read any of them without being given it. -->
+<paths xmlns:tools="http://schemas.android.com/tools" tools:ignore="ExportedFileProviderPaths">
+    <files-path name="ubuntu" path="u/" />
+    <files-path name="disks" path="disks/" />
+    <root-path name="storage" path="storage/" />
+    <cache-path name="clip" path="clip/" />
+</paths>

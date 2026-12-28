@@ -51,12 +51,22 @@ Ask what the person wants to do, then suggest the fewest programs that do it.
 | WPS Office | 3.5 GB | `wps` | Menus in English |
 | OBS Studio | 420 MB | `obs` | Encodes with the device's video chip |
 | Trayscale | 2.45 GB | `trayscale` | Needs a Tailscale account |
+| Kdenlive | 1 GB | `kdenlive` | Video editing |
+| RustDesk | 900 MB | `rustdesk` | To control another computer. Nobody has tried yet whether others can control this Ubuntu |
+| Hugin | 150 MB | `hugin` | Panoramas, with every setting |
+| Xpano | 850 MB | `xpano` | Panoramas, nearly by itself |
 | Visual Studio Code | 950 MB | `code` | |
 | Claude | 700 MB | `claude` | Needs a Claude account |
 | Antigravity | 600 MB | `antigravity` | Needs a Google account |
 | Android Studio | 4.5 GB | `studio` | Opens and edits projects. It can't build apps, because Google makes those tools for PC processors only |
 | Git | 50 MB | `git` | |
+| ghq | 12 MB | `ghq` | Keeps Git repositories in one folder. Does not update itself |
+| rustup | 260 MB | `rustup` | Rust itself comes with `rustup default stable` |
 | adb | 10 MB | `adb` | Over Wi-Fi |
+| scrcpy | 60 MB | `scrcpy` | Another Android device in a window, over Wi-Fi. Needs `adb connect` first |
+| yt-dlp | 40 MB | `yt-dlp` | |
+| Starship | 10 MB | `starship` | Adds two lines to `~/.bashrc`. Some symbols need a Nerd Font |
+| fastfetch | 3 MB | `fastfetch` | |
 
 Check the free space: `adb shell df -k /data`.
 

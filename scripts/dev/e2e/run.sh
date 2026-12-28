@@ -1,7 +1,7 @@
 #!/bin/bash
 # The app on this PC, without a device: its own Kotlin code under Robolectric, in a copy of android/ where sync.py replaces only
 # what Android itself would give (the native library, the socket to D-Bus).
-#   run.sh desktop [Typing Gestures Windows Files]   fingers, keyboards, mouse and volume, with a real GNOME, our extension and real
+#   run.sh desktop [Typing Gestures Windows Files Both Shared]   fingers, keyboards, mouse, volume, and what Android and Ubuntu share, with a real GNOME, our extension and real
 #                                                    programs behind the app's screen; one GNOME without a screen for each (nest.sh)
 #   run.sh pictures [Look Old]                       every page on a tablet and a phone, in Thai and in English: $W/out/*.png
 #   run.sh sheet OUT WIDTH NAME...                   such pictures side by side: $W/OUT.png
@@ -13,6 +13,7 @@ mkdir -p "$W/out" "$E2E_TMP"
 
 gradle() {      # TEST CLASS...
     python3 "$D/sync.py" "$R" "$W/android" || exit
+    rm -f "$W"/android/app/build/test-results/testDebugUnitTest/*.xml       # or those of the last time are shown when this one does not end
     ( set -f; cd "$W/android" && timeout "${T:-590}" ./gradlew :app:testDebugUnitTest --console=plain -q $(printf -- '--tests *.%s* ' "$@") ) >"$W/gradle.txt" 2>&1; status=$?
     grep -E "^e: |tests completed|FAILED" "$W/gradle.txt" | head -n 20
     return $status
@@ -29,10 +30,10 @@ nest() {        # a GNOME for one class
 
 case $1 in
 desktop)
-    shift; [ $# -gt 0 ] || set -- Typing Gestures Windows Files
+    shift; [ $# -gt 0 ] || set -- Typing Gestures Windows Files Both Shared
     gcc -O2 -shared -fPIC "$D/cancel.c" -o "$W/cancel.so" &&
         gcc -O2 -shared -fPIC -idirafter vm/native/sysroot/usr/include native/kms/finger-fixes.c native/kms/finger-mouse.c -o "$W/fixes.so" -lm || exit
-    mkdir -p "$W/data/gnome-shell/extensions" "$W/bin"; ln -sfn "$R/native/guest/usr/local/share/gnome-shell/extensions/vmable@vmable.dev" "$W/data/gnome-shell/extensions/vmable@vmable.dev"
+    mkdir -p "$W/data/gnome-shell/extensions" "$W/data/applications" "$W/bin"; ln -sfn "$R/native/guest/usr/local/share/gnome-shell/extensions/vmable@vmable.dev" "$W/data/gnome-shell/extensions/vmable@vmable.dev"
     mkdir -p "$W/data/gnome-shell/modes"; sed 's/"enabledExtensions": \[/&"vmable@vmable.dev", /' /usr/share/gnome-shell/modes/ubuntu.json >"$W/data/gnome-shell/modes/ubuntu.json"     # as vmable-session does
     ln -sfn "$R/native/guest/usr/local/bin/systemd-run" "$W/bin/systemd-run"        # the terminal wants a systemd of its own session
     if ! command -v dbus-daemon >/dev/null; then                                    # Ubuntu's package, only unpacked

@@ -214,11 +214,15 @@ class PowerProfiles(private val linux: LinuxSession) : Service {
             }
         }
         power.addThermalStatusListener(linux.context.mainExecutor, hot)
+        linux.context.registerReceiver(saver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), null, linux.handler)
         apply()
         names.keys.forEach(system::own)
     }
 
-    override fun stop() = power.removeThermalStatusListener(hot)
+    override fun stop() { power.removeThermalStatusListener(hot); linux.context.unregisterReceiver(saver) }
+
+    /** Android's own battery saver is on: then Ubuntu saves as well, whatever is chosen there. */
+    private val saver = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) = apply() }
 
     private fun choose(profile: String) {
         if (profile !in PROFILES) throw DBusError.invalidArgs("no profile $profile")
@@ -231,7 +235,7 @@ class PowerProfiles(private val linux: LinuxSession) : Service {
 
     private fun apply() {
         val held = synchronized(holds) { holds.values.toList() }
-        val active = held.map { it.profile }.let { h -> if ("power-saver" in h) "power-saver" else h.firstOrNull() } ?: chosen
+        val active = if (power.isPowerSaveMode) "power-saver" else held.map { it.profile }.let { h -> if ("power-saver" in h) "power-saver" else h.firstOrNull() } ?: chosen
         linux.refreshRate.value = when (active) { "power-saver" -> 60; "balanced" -> 120; else -> Int.MAX_VALUE }
         val list = held.map { mapOf("Profile" to Variant("s", it.profile), "Reason" to Variant("s", it.reason), "ApplicationId" to Variant("s", it.app)) }
         for ((name, path) in names) bus.update(path, name, "ActiveProfile" to active, "ActiveProfileHolds" to list)

@@ -52,6 +52,8 @@ All of it comes from its maker, in the newest version: themes from GitHub, exten
 | Name | What it does |
 |---|---|
 | Dash to Dock | A dock with their apps that is always there |
+| Advanced Media Controller | Music controls in the top bar, also for music that plays in Android. Opening the lyrics sends the song's title and artist to lrclib.net |
+| GSConnect | Connects a phone that has the KDE Connect app, over the same Wi-Fi: files, messages, notifications. For this device itself VMable does that already |
 | Clipboard Indicator | Keeps what was copied, in the top bar. A copied password may end up there too |
 | Coverflow Alt-Tab | Alt+Tab leafs through windows in 3D |
 | ddterm | A terminal that drops down from the top |

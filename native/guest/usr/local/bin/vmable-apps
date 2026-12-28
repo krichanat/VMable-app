@@ -7,10 +7,11 @@
 #   vmable-apps languages  which of them are here:           @have th_TH
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 umask 022
-all=(store chrome camera wps obs trayscale code claude antigravity studio git adb)
+all=(store chrome camera wps obs trayscale kdenlive rustdesk hugin xpano code claude antigravity studio git ghq rustup adb scrcpy yt-dlp starship fastfetch)
 files=/var/cache/vmable
 
 pack() { case $1 in zh_CN | zh_SG) echo zh-hans ;; zh_*) echo zh-hant ;; *) echo "${1%_*}" ;; esac; }     # as Ubuntu calls it
+flat() { [ -d /home/ubuntu/.local/share/flatpak/app/$1 ] || [ -d /var/lib/flatpak/app/$1 ]; }
 have() {
     case $1 in
     [a-z]*_[A-Z][A-Z]) [ -e /var/lib/dpkg/info/language-pack-gnome-$(pack $1)-base.list ] && grep -qx "$1.utf8" <<<"${locales:=$(locale -a)}" ;;
@@ -19,7 +20,11 @@ have() {
     camera) [ -x /usr/bin/snapshot ] ;;
     wps) [ -x /opt/kingsoft/wps-office/office6/wps ] ;;
     obs) [ -x /usr/bin/obs ] ;;
-    trayscale) [ -d /home/ubuntu/.local/share/flatpak/app/dev.deedles.Trayscale ] && [ -x /usr/sbin/tailscaled ] ;;
+    trayscale) flat dev.deedles.Trayscale && [ -x /usr/sbin/tailscaled ] ;;
+    rustdesk) flat com.rustdesk.RustDesk || [ -x /usr/bin/rustdesk ] ;;
+    xpano) flat cz.krupkat.Xpano ;;
+    ghq | rustup | starship) [ -x /usr/bin/$1 ] || [ -x /usr/local/bin/$1 ] || [ -x /home/ubuntu/.cargo/bin/$1 ] || [ -x /home/ubuntu/go/bin/$1 ] ;;
+    kdenlive | hugin | scrcpy | yt-dlp | fastfetch) [ -x /usr/bin/$1 ] ;;
     code) [ -x /usr/share/code/code ] ;;
     claude) [ -x /usr/bin/claude-desktop ] ;;
     antigravity) [ -x /opt/Antigravity/antigravity-app ] ;;
@@ -75,6 +80,8 @@ flathub() {
     user flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 }
 
+from_flathub() { flathub; user flatpak install --user -y --noninteractive flathub "$1"; }
+
 app_store() { get gnome-software gnome-software-plugin-flatpak flatpak; flathub; }
 app_chrome() {
     source_of google-chrome https://dl.google.com/linux/linux_signing_key.pub "URIs: https://dl.google.com/linux/chrome-stable/deb/" \
@@ -100,8 +107,7 @@ app_trayscale() {
     source_of tailscale https://pkgs.tailscale.com/stable/ubuntu/stonking.noarmor.gpg "URIs: https://pkgs.tailscale.com/stable/ubuntu" \
         "Suites: stonking" "Components: main" "Architectures: arm64"
     get tailscale
-    flathub
-    user flatpak install --user -y --noninteractive flathub dev.deedles.Trayscale
+    from_flathub dev.deedles.Trayscale
 }
 app_code() { first_from vmable-code https://packages.microsoft.com/keys/microsoft.asc https://packages.microsoft.com/repos/code stable code; }
 # Without what it only recommends: 500 MB of QEMU for a virtual machine, which needs /dev/kvm, and Android gives that to no app.
@@ -118,7 +124,35 @@ app_language() {
     get language-pack-$(pack $1) language-pack-gnome-$(pack $1) $(check-language-support -l $1)
     locale -a | grep -qx "$1.utf8" || locale-gen $1.UTF-8
 }
+app_kdenlive() { get kdenlive; }
+app_rustdesk() { from_flathub com.rustdesk.RustDesk; }
+app_hugin() { get hugin; }
+app_xpano() { from_flathub cz.krupkat.Xpano; }
 app_git() { get git; }
+# Ubuntu does not have it. Its maker's newest release, with the checksum that GitHub gives for the file.
+app_ghq() {
+    local address sum
+    get git
+    read -r address sum < <(wget -qO- https://api.github.com/repos/x-motemen/ghq/releases/latest | python3 -Ic '
+import json, sys
+print(*next((a["browser_download_url"], a["digest"].removeprefix("sha256:")) for a in json.load(sys.stdin)["assets"] if a["name"] == "ghq_linux_arm64.zip"))')
+    [ ${#sum} = 64 ] || { echo "GitHub has no checksum for ghq"; return 1; }
+    fetch "$address" $files/ghq.zip 50 95
+    echo "$sum  $files/ghq.zip" | sha256sum -c --quiet || { rm -f $files/ghq.zip; return 1; }
+    python3 -Ic 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); open(sys.argv[2], "wb").write(z.read("ghq_linux_arm64/ghq"))' $files/ghq.zip $files/ghq
+    install -m 755 $files/ghq /usr/local/bin/ghq
+    rm -f $files/ghq $files/ghq.zip
+}
+app_rustup() { get rustup build-essential; }            # Rust needs a linker. Which Rust, the user says: rustup default stable
+app_scrcpy() { get scrcpy adb; }
+app_yt-dlp() { get yt-dlp; }
+app_fastfetch() { get fastfetch; }
+# It does nothing before the shell asks for it: the line that its maker tells to add.
+app_starship() {
+    get starship
+    grep -qs "starship init" /home/ubuntu/.bashrc ||
+        printf '\n# The prompt of starship, added by VMable\ncommand -v starship >/dev/null && eval "$(starship init bash)"\n' >>/home/ubuntu/.bashrc
+}
 app_adb() { get adb; }                                  # Google's own is for PC processors only
 # Google makes Android Studio for Linux on PC processors only. Nearly all of it is Java: with JetBrains' Java for ARM, and their
 # libraries for ARM in the versions that this Studio has, it runs here. What builds an app (aapt2 and others) comes later from

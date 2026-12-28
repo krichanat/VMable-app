@@ -21,6 +21,17 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridScope
 import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.outlined.Panorama
+import androidx.compose.material.icons.outlined.PanoramaHorizontal
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.Construction
+import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.DownloadForOffline
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeveloperMode
@@ -443,6 +454,29 @@ internal fun UsbDrives() {
     }
 }
 
+/** Android's apps in GNOME's list: only for those who want them there, since there are many. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun AndroidAppsCard() {
+    val apps = rememberApp().sharing.apps
+    val on by apps.on.collectAsStateWithLifecycle()
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(shape = MaterialShapes.Cookie7Sided.toShape(), color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Outlined.Apps, null, Modifier.padding(12.dp))
+            }
+            Spacer(Modifier.width(16.dp))
+            Text(stringResource(R.string.share_apps), style = MaterialTheme.typography.titleLargeEmphasized)
+        }
+        Text(stringResource(R.string.share_apps_about), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (on) OutlinedButton({ apps.set(false) }, shapes = ButtonDefaults.shapes()) {
+            Icon(Icons.Filled.Close, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.share_apps_remove))
+        } else FilledTonalButton({ apps.set(true) }, shapes = ButtonDefaults.shapes()) {
+            Icon(Icons.Filled.Add, null, Modifier.size(ButtonDefaults.IconSize)); Spacer(Modifier.width(ButtonDefaults.IconSpacing)); Text(stringResource(R.string.share_apps_add))
+        }
+    }
+}
+
 /** A card for each program that VMable can install in Ubuntu: what it is, and a button or how far it is. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun LazyStaggeredGridScope.appCards() = items(App.entries, key = { it.id }) { a ->
@@ -514,6 +548,16 @@ private fun icon(a: App) = when (a) {
     App.STUDIO -> Icons.Outlined.Android
     App.GIT -> Icons.Outlined.Commit
     App.ADB -> Icons.Outlined.DeveloperMode
+    App.KDENLIVE -> Icons.Outlined.Movie
+    App.RUSTDESK -> Icons.AutoMirrored.Outlined.ScreenShare
+    App.HUGIN -> Icons.Outlined.Panorama
+    App.XPANO -> Icons.Outlined.PanoramaHorizontal
+    App.GHQ -> Icons.Outlined.AccountTree
+    App.RUSTUP -> Icons.Outlined.Construction
+    App.SCRCPY -> Icons.Outlined.Smartphone
+    App.YT_DLP -> Icons.Outlined.DownloadForOffline
+    App.STARSHIP -> Icons.Outlined.Terminal
+    App.FASTFETCH -> Icons.Outlined.Info
 }
 
 /** What fingers can do in place of a mouse: see input/Fingers.kt. */

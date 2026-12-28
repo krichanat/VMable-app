@@ -2,7 +2,7 @@
 # Run a program inside the running GNOME session (for a shell that was started outside it):  vmable-in COMMAND...
 export XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=ubuntu:GNOME
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg
-export XDG_DATA_DIRS=/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share
+export XDG_DATA_DIRS=/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share:/usr/local/lib/vmable/share
 if [ -S /run/vmable/gpu ]; then         # a Mali, see vmable-session
     export VK_DRIVER_FILES=$(echo /opt/vmable/mesa/share/vulkan/icd.d/virtio*.json) VN_DEBUG=vtest VTEST_SOCKET_NAME=/run/vmable/gpu
 else

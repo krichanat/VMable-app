@@ -15,7 +15,10 @@ class Login(private val linux: LinuxSession) : Service {
     private val seatPath = "$ROOT/seat/seat0"
     private val userPath = "$ROOT/user/_$uid"
 
+    private lateinit var bus: Bus
+
     override fun start(system: Bus, session: Bus) {
+        bus = system
         system.export(ROOT) { iface("org.freedesktop.login1.Manager") { manager() } }
         // Programs may ask for "my session" by these names instead of its number.
         for (p in listOf(sessionPath, "$ROOT/session/auto", "$ROOT/session/self")) {
@@ -24,6 +27,21 @@ class Login(private val linux: LinuxSession) : Service {
         for (p in listOf(seatPath, "$ROOT/seat/auto", "$ROOT/seat/self")) system.export(p) { iface("org.freedesktop.login1.Seat") { seat() } }
         for (p in listOf(userPath, "$ROOT/user/self")) system.export(p) { iface("org.freedesktop.login1.User") { user() } }
         system.own("org.freedesktop.login1")
+    }
+
+    /** The device is about to rest, or was: programs then save what they have, or connect again. GNOME has no lock screen here that this would bring up. */
+    fun sleeping(on: Boolean) {
+        bus.update(ROOT, "org.freedesktop.login1.Manager", "PreparingForSleep" to on)
+        bus.emit(ROOT, "org.freedesktop.login1.Manager", "PrepareForSleep", "b", listOf(on))
+    }
+
+    private var lock = false
+    /** Android's own lock: password managers and the like close with it. */
+    @Synchronized fun locked(on: Boolean) {
+        if (on == lock) return
+        lock = on
+        bus.update(sessionPath, "org.freedesktop.login1.Session", "LockedHint" to on)
+        bus.emit(sessionPath, "org.freedesktop.login1.Session", if (on) "Lock" else "Unlock")
     }
 
     private val blocks = ArrayList<java.io.FileDescriptor>()

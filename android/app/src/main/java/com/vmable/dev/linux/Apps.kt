@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
  */
 class Apps(private val app: VmableApp) {
     /** [id]: its name for the script. [size]: space it takes, with everything that comes with it; measured in December 2026.
-     *  [usual]: chosen at the set-up unless the user says no; the others are for who writes programs. */
+     *  [usual]: chosen at the set-up unless the user says no; the others are for some people only. */
     enum class App(val id: String, val title: String, @param:StringRes val about: Int, val size: Long, val usual: Boolean = true) {
         STORE("store", "GNOME Software", R.string.app_store, 30_000_000),
         CHROME("chrome", "Google Chrome", R.string.app_chrome, 470_000_000),
@@ -30,12 +30,22 @@ class Apps(private val app: VmableApp) {
         WPS("wps", "WPS Office", R.string.app_wps, 3_500_000_000),
         OBS("obs", "OBS Studio", R.string.app_obs, 420_000_000),
         TRAYSCALE("trayscale", "Trayscale", R.string.app_trayscale, 2_450_000_000),
+        KDENLIVE("kdenlive", "Kdenlive", R.string.app_kdenlive, 1_050_000_000, false),
+        RUSTDESK("rustdesk", "RustDesk", R.string.app_rustdesk, 900_000_000, false),
+        HUGIN("hugin", "Hugin", R.string.app_hugin, 150_000_000, false),
+        XPANO("xpano", "Xpano", R.string.app_xpano, 850_000_000, false),
         CODE("code", "Visual Studio Code", R.string.app_code, 950_000_000, false),
         CLAUDE("claude", "Claude", R.string.app_claude, 700_000_000, false),
         ANTIGRAVITY("antigravity", "Antigravity", R.string.app_antigravity, 600_000_000, false),
         STUDIO("studio", "Android Studio", R.string.app_studio, 4_500_000_000, false),
         GIT("git", "Git", R.string.app_git, 50_000_000, false),
+        GHQ("ghq", "ghq", R.string.app_ghq, 12_000_000, false),
+        RUSTUP("rustup", "rustup", R.string.app_rustup, 260_000_000, false),
         ADB("adb", "adb", R.string.app_adb, 10_000_000, false),
+        SCRCPY("scrcpy", "scrcpy", R.string.app_scrcpy, 60_000_000, false),
+        YT_DLP("yt-dlp", "yt-dlp", R.string.app_yt_dlp, 40_000_000, false),
+        STARSHIP("starship", "Starship", R.string.app_starship, 10_000_000, false),
+        FASTFETCH("fastfetch", "fastfetch", R.string.app_fastfetch, 3_000_000, false),
     }
 
     sealed interface State {

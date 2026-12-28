@@ -46,9 +46,9 @@ private fun Feed(@StringRes title: Int, @StringRes about: Int, compact: Boolean,
     }
 }
 
-/** The programs that VMable can install in Ubuntu. */
+/** Android's apps in Ubuntu, and the programs that VMable can install there. */
 @Composable
-fun AppsScreen(compact: Boolean) = Feed(R.string.apps_title, R.string.apps_about, compact, top = { AppsCard() }) { appCards() }
+fun AppsScreen(compact: Boolean) = Feed(R.string.apps_title, R.string.apps_about, compact, top = { AppsCard() }) { item(key = "android") { AndroidAppsCard() }; appCards() }
 
 /** Ubuntu's own disk, more disks, and what is plugged in. */
 @Composable

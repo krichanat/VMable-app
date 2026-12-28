@@ -48,6 +48,8 @@ class Looks(private val app: VmableApp) {
         FLUENT("fluent", Kind.ICONS, "Fluent", "vinceliuice", size = 81_000_000, picture = R.drawable.look_fluent),
 
         DASH_TO_DOCK("dash-to-dock@micxgx.gmail.com", Kind.EXTENSION, "Dash to Dock", "michele_g", about = R.string.ext_dash_to_dock, page = "307/dash-to-dock"),
+        MEDIA("advanced-media-controller@sanjai.com", Kind.EXTENSION, "Advanced Media Controller", "sanjai", about = R.string.ext_media, page = "9184/advanced-media-controller"),
+        GSCONNECT("gsconnect@andyholmes.github.io", Kind.EXTENSION, "GSConnect", "dlandau", "GPL-2.0", about = R.string.ext_gsconnect, page = "1319/gsconnect"),
         BURN_MY_WINDOWS("burn-my-windows@schneegans.github.com", Kind.EXTENSION, "Burn My Windows", "Simon Schneegans", about = R.string.ext_burn_my_windows, page = "4679/burn-my-windows"),
         COVERFLOW("CoverflowAltTab@palatis.blogspot.com", Kind.EXTENSION, "Coverflow Alt-Tab", "dsheeler", about = R.string.ext_coverflow, page = "97/coverflow-alt-tab"),
         CLIPBOARD("clipboard-indicator@tudmotu.com", Kind.EXTENSION, "Clipboard Indicator", "Tudmotu", about = R.string.ext_clipboard, page = "779/clipboard-indicator"),

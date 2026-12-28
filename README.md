@@ -12,7 +12,7 @@ cameras, battery, Wi-Fi, Bluetooth, drives.
 The app can also run Windows and other systems in an emulated machine ([VM mode](#vm-mode)). That is much slower and is not
 being worked on at the moment.
 
-> **Status: experimental, version 0.1.12.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
+> **Status: experimental, version 0.1.13.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
 > [Devices](#devices) and [Known limits](#known-limits).
 
 [ภาษาไทย](#ภาษาไทย) · [What works](#what-works) · [Install](#install) · [How it works](#how-it-works) ·
@@ -62,11 +62,13 @@ VMable คือแอป Android ที่เอา **Ubuntu Desktop 26.10 ต�
 | **System menus** | Battery, power mode, brightness, Wi-Fi, Bluetooth, location, airplane mode, time and host name |
 | **Software** | `apt`, `sudo`, GNOME Software, Flatpak from Flathub, updates with "Restart & Update" |
 | **Storage** | A size for Ubuntu's disk, more disks beside it, USB drives, memory cards and the files of Android itself (drive "Android") in Files |
+| **With Android** | Shared clipboard (text and pictures), notifications both ways, music controls both ways, "Share" from any Android app to Ubuntu, files and links from Ubuntu to Android's apps, and, with a button on the Apps page, Android's apps in GNOME's list. The other switches are in Settings, Integration |
 | **Printing** | CUPS, and network printers that announce themselves |
 | **Screen off** | Ubuntu rests like a closed laptop, unless it plays sound, downloads, computes, or was asked not to |
 
 The app installs these with one tap, each from its maker or from Ubuntu's own archive: GNOME Software, Google Chrome, Camera,
-WPS Office, OBS Studio, Trayscale (Tailscale), Visual Studio Code, Claude, Antigravity, Android Studio, Git, adb.
+WPS Office, OBS Studio, Trayscale (Tailscale), Kdenlive, RustDesk, Hugin, Xpano, Visual Studio Code, Claude, Antigravity, Android Studio,
+Git, ghq, rustup, adb, scrcpy, yt-dlp, Starship, fastfetch.
 Google makes Android Studio for Linux on PC processors only. The app replaces its Java and four native libraries with JetBrains'
 ones for ARM, so that projects open; the tools that build an app (aapt2 and others) exist for PC processors only.
 
@@ -279,7 +281,7 @@ result. Left out are the kernel's modules and firmware, the boot files and snapd
 
 - Smooth animations on Mali GPUs ([results](#oppo-pad-3-test-results)). Other GPUs than Adreno and Mali do not work at all.
 - HEVC decoding in Chrome; cameras for programs that only know V4L2.
-- A shared clipboard between Android and native Ubuntu.
+- Formatted text in the shared clipboard, and answering a message from GNOME's notification: its notifications have no text field.
 - `df` does not list the extra disks unless it is given their path.
 
 **Written, but not tried with the real thing:** turning the device by hand, a physical printer, a USB stick
@@ -386,3 +388,7 @@ Not in Git: Ubuntu and Windows images, disks, the sources of other projects, and
 The themes, extensions and programs that the app installs come from their makers and keep their own licenses.
 Mesa, QEMU and the other projects used here keep their own licenses: [`docs/third-party.md`](docs/third-party.md) lists them. Ubuntu is a trademark of Canonical, Windows of Microsoft,
 Android of Google, macOS and Apple of Apple. VMable is not connected with any of them, nor with the makers of the devices named here.
+
+## Credits
+
+Made by [krichanat](https://github.com/krichanat) together with Claude Opus 5.6 (Anthropic) and GPT-6.2 Astra (OpenAI).

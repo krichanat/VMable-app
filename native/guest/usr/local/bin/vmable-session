@@ -9,7 +9,7 @@ export XDG_RUNTIME_DIR=/run/user/$uid
 export XDG_SESSION_ID=1 XDG_SEAT=seat0 XDG_VTNR=1
 export XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_SESSION_DESKTOP=ubuntu DESKTOP_SESSION=ubuntu
 export XDG_CURRENT_DESKTOP=ubuntu:GNOME GNOME_SHELL_SESSION_MODE=ubuntu XDG_MENU_PREFIX=gnome-
-export XDG_DATA_DIRS=/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share
+export XDG_DATA_DIRS=/usr/share/ubuntu:/usr/share/gnome:/usr/local/share:/usr/share:/usr/local/lib/vmable/share
 export XDG_CONFIG_DIRS=/etc/xdg/xdg-ubuntu:/etc/xdg
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export SYSTEMD_DEVICE_VERIFY_SYSFS=0            # our /sys is made of files, which libudev would refuse

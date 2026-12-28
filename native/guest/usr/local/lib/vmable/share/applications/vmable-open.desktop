@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Open in Android
+Name[th]=เปิดใน Android
+Comment=With the app that Android has for it
+Comment[th]=ด้วยแอปที่ Android มีสำหรับไฟล์นี้
+Exec=/usr/local/bin/vmable-android open %U
+Icon=phone
+NoDisplay=true
+MimeType=x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/mailto;x-scheme-handler/tel;x-scheme-handler/sms;x-scheme-handler/geo;text/plain;text/vcard;text/calendar;application/pdf;application/zip;application/epub+zip;application/vnd.android.package-archive;application/msword;application/vnd.ms-excel;application/vnd.ms-powerpoint;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.oasis.opendocument.text;application/vnd.oasis.opendocument.spreadsheet;image/jpeg;image/png;image/gif;image/webp;image/heif;image/avif;image/svg+xml;image/bmp;image/tiff;image/x-adobe-dng;video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/3gpp;audio/mpeg;audio/mp4;audio/flac;audio/x-wav;audio/ogg;audio/x-opus+ogg;audio/aac;

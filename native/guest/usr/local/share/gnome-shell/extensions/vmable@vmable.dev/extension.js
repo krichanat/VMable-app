@@ -1,7 +1,7 @@
 /*
  * VMable's part inside GNOME Shell: three fingers (expose.js, glide.js), drags that lose their finger (drags.js), the bar on a phone
- * (narrow.js), where the Camera's picture is (camera.js), extensions that the app has just installed (looks.js), and here Android's
- * on-screen keyboard for Ubuntu's text fields (the app's end is TextInput.kt).
+ * (narrow.js), the clipboard, notifications and files that Android and Ubuntu share (together.js), where the Camera's picture is
+ * (camera.js), extensions that the app has just installed (looks.js), and here Android's on-screen keyboard for Ubuntu's text fields (the app's end is TextInput.kt).
  *
  * What it types comes in here and is entered the way GNOME's own on-screen keyboard does it (KeyboardController in
  * ui/keyboard.js): a text field gets text, whatever layout is chosen; a program without one gets keys. The other way
@@ -23,6 +23,7 @@ import {Expose} from './expose.js';
 import {Glide} from './glide.js';
 import {Looks} from './looks.js';
 import {Narrow} from './narrow.js';
+import {Together} from './together.js';
 
 const APP = 'com.vmable.Desktop';
 const TYPING = `<node><interface name="com.vmable.Typing">
@@ -57,13 +58,14 @@ export default class VMable extends Extension {
         this._layouts.connectObject('changed::xkb-options', () => this._capsLock(), this);
         this._camera = new CameraWindow(APP, (method, type, args) => this._call('Camera', method, type, args));
         // How things stand now, as soon as the app is there to hear it: that may be after the shell has started.
-        this._app = Gio.bus_watch_name(Gio.BusType.SESSION, APP, Gio.BusNameWatcherFlags.NONE, () => { this._wheel(); this._capsLock(); this._camera.again(); }, null);
+        this._app = Gio.bus_watch_name(Gio.BusType.SESSION, APP, Gio.BusNameWatcherFlags.NONE, () => { this._wheel(); this._capsLock(); this._camera.again(); this._together?.again(); }, null);
 
         this._expose = new Expose();
         this._glide = new Glide();
         this._narrow = new Narrow();
         this._drags = new Drags();
         this._looks = new Looks();
+        this._together = new Together((method, type, args) => this._call('Together', method, type, args), call => this._onlyApp.checkInvocation(call));
     }
 
     disable() {
@@ -82,7 +84,8 @@ export default class VMable extends Extension {
         this._drags.destroy();
         this._camera.destroy();
         this._looks.destroy();
-        this._keymap = this._layouts = this._mouse = this._ibus = this._typing = this._onlyApp = this._keys = this._expose = this._glide = this._narrow = this._drags = this._camera = this._looks = null;
+        this._together.destroy();
+        this._keymap = this._layouts = this._mouse = this._ibus = this._typing = this._onlyApp = this._keys = this._expose = this._glide = this._narrow = this._drags = this._camera = this._looks = this._together = null;
         this._x11 = this._composing = false;
     }
 

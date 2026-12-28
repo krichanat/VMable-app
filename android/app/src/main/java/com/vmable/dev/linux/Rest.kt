@@ -25,9 +25,12 @@ import java.io.File
  * Some makers (ColorOS) stop every app half a minute after the screen goes off unless it makes sound, whatever it is doing. By
  * then the lock has to be gone, or a stopped app would keep the processor awake. Work goes on only if the user has taken VMable
  * out of Android's battery optimisation (Settings, "Keep working with the screen off").
+ *
+ * Ubuntu's programs hear of it as on a laptop, from login1: the device is locked or open, about to rest or back.
  */
-class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, private val inhibited: () -> Boolean) : Service {
+class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, private val login: Login, private val inhibited: () -> Boolean) : Service {
     private val power = linux.context.getSystemService(PowerManager::class.java)
+    private val keyguard = linux.context.getSystemService(android.app.KeyguardManager::class.java)
     private val battery = linux.context.getSystemService(BatteryManager::class.java)
     private lateinit var bus: Bus
     private var dark = false
@@ -36,12 +39,12 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
     private var mayRest = true to true          // on battery, while charging
 
     private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) = screen(on = i.action == Intent.ACTION_SCREEN_ON)
+        override fun onReceive(c: Context, i: Intent) = if (i.action == Intent.ACTION_USER_PRESENT) lock() else screen(on = i.action == Intent.ACTION_SCREEN_ON)
     }
 
     override fun start(system: Bus, session: Bus) {
         bus = session
-        linux.context.registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON) }, null, linux.handler)
+        linux.context.registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }, null, linux.handler)
         linux.handler.post { screen(power.isInteractive) }
         current = this
     }
@@ -50,14 +53,21 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
         current = null
         linux.context.unregisterReceiver(receiver)
         linux.handler.removeCallbacks(look)
+        linux.handler.removeCallbacks(rest)
     }
+
+    /** Android locks some time after the screen goes off, so this is asked again and again until the device rests. */
+    private fun lock() = login.locked(keyguard.isDeviceLocked)
 
     /** On the services' thread. */
     fun screen(on: Boolean) {
         if (on != dark) return
         dark = !on
         linux.handler.removeCallbacks(look)
+        linux.handler.removeCallbacks(rest)
         if (on) linux.awake.acquire()
+        if (on) asleep(false)
+        lock()
         // 0 is on, 3 is off: the property that GNOME's own power plug-in sets
         runCatching { bus.tell("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.freedesktop.DBus.Properties", "Set", "ssv",
             listOf("org.gnome.Mutter.DisplayConfig", "PowerSaveMode", Variant("i", if (on) 0 else 3))) }
@@ -72,6 +82,7 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
 
     private val look = object : Runnable {
         override fun run() {
+            lock()
             val now = work()
             val seconds = (now.at - before.at).coerceAtLeast(1) / 1000.0
             val cpu = (now.ticks - before.ticks) / TICKS / seconds
@@ -89,11 +100,16 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
             // Out of the battery optimisation there is time to wait for a download that has only stalled.
             val calm = if (power.isIgnoringBatteryOptimizations(linux.context.packageName)) CALM_FREE else CALM
             Log.i(TAG, "awake: ${why ?: "nothing, $quiet of $calm"}")
+            // Told early: ColorOS may stop the app before the longer wait is over, and then nobody would hear of it.
+            asleep(quiet >= CALM)
             if (quiet < calm) return linux.handler.postDelayed(this, EVERY).let {}
-            Log.i(TAG, "resting")
-            linux.awake.release()
+            linux.handler.postDelayed(rest, NOTICE)
         }
     }
+
+    private var asleep = false
+    private fun asleep(now: Boolean) { if (now != asleep) { asleep = now; login.sleeping(now) } }
+    private val rest = Runnable { Log.i(TAG, "resting"); linux.awake.release() }
 
     private class Work(val at: Long, val ticks: Long, val bytes: Long)
 
@@ -118,6 +134,7 @@ class Rest(private val linux: LinuxSession, private val onDark: () -> Unit, priv
     companion object {
         private const val TAG = "VMableRest"
         private const val EVERY = 5_000L
+        private const val NOTICE = 1_000L           // for programs to save what they have
         private const val CALM = 3                  // so many times in a row nothing at work: a quarter of a minute
         private const val CALM_FREE = 12            // a minute
         private const val BUSY_CPU = 0.25           // of a core
