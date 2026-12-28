@@ -226,6 +226,7 @@ class VmDisplayActivity : ComponentActivity(), NativeBridge.Listener {
         launch(start = CoroutineStart.UNDISPATCHED) { linux.questions.collect { permissions.launch(it.toTypedArray()) } }
         Discovery.permission()?.let { linux.ask(it) }
         router.typist.asText = linux.text::enter
+        launch { app.touchMaps.map.collect { router.zones.map = it } }
         launch { linux.text.caret.collect { surface.caret = it } }
         launch {
             linux.text.wanted.collect { want ->

@@ -822,13 +822,13 @@ Java_com_vmable_dev_engine_NativeBridge_pen(JNIEnv *, jobject, jint state, jfloa
 }
 
 JNIEXPORT void JNICALL
-Java_com_vmable_dev_engine_NativeBridge_touchpad(JNIEnv *env, jobject, jintArray jids, jfloatArray jxy, jint n, jboolean click, jlong at) {
+Java_com_vmable_dev_engine_NativeBridge_touchpad(JNIEnv *env, jobject, jintArray jids, jfloatArray jxy, jint n, jboolean click, jlong at, jboolean now) {
     jint ids[16];
     jfloat xy[32];
     n = std::min(n, 16);
     env->GetIntArrayRegion(jids, 0, n, ids);
     env->GetFloatArrayRegion(jxy, 0, 2 * n, xy);
-    screen::touchpad(ids, xy, n, click, at);
+    screen::touchpad(ids, xy, n, click, at, now);
 }
 
 JNIEXPORT void JNICALL Java_com_vmable_dev_engine_NativeBridge_tabletMode(JNIEnv *, jobject, jboolean on) { screen::tabletMode(on); }

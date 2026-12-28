@@ -19,8 +19,13 @@
     <!-- What Ubuntu shows about the tablet: network, Wi-Fi, Bluetooth, location, microphone, cameras. The
          ones the user has to agree to are asked for when something in Ubuntu first needs them. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 4G or 5G, for Ubuntu's top bar. Android gives this one without a question. -->
+    <uses-permission android:name="android.permission.READ_BASIC_PHONE_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Ubuntu's brightness and Do Not Disturb are Android's, if the user allows it on Android's own pages -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- Android 17: printers, computers and other devices at home -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />

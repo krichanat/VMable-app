@@ -894,6 +894,17 @@ float panel_rate(const char *output)
     return period ? 1e9f / period : 0;
 }
 
+/* Whether the panel shows fewer pictures than GNOME's mode says. */
+bool panel_is_slower(void)
+{
+    if (!card.ready)
+        return false;
+    const struct vk_head *h = &card.shared->head[0];
+    const uint64_t period = atomic_load((_Atomic uint64_t *)&h->period_ns);
+    const uint32_t mhz = atomic_load((_Atomic uint32_t *)&h->refresh_mhz);
+    return period && mhz && 1e12 / period < mhz * 0.95;
+}
+
 static int wait_vblank(union drm_wait_vblank *a)
 {
     uint32_t seq, want = a->request.sequence;

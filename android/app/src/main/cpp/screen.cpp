@@ -417,8 +417,9 @@ public:
     }
 
     // All fingers on the touchpad as they are now, x and y of each: 0..1 of its size. What they mean is for libinput and GNOME.
-    // As on the screen, movement waits for the next picture: a touchpad reads fingers at a pace of its own too.
-    void touchpad(const int *ids, const float *xy, int n, bool click, int64_t at) {
+    // As on the screen, movement waits for the next picture: a touchpad reads fingers at a pace of its own too. [now]: it does not,
+    // for what has been held back until it was clear what the finger does.
+    void touchpad(const int *ids, const float *xy, int n, bool click, int64_t at, bool now = false) {
         std::lock_guard lk(inputMu);
         n = std::min(n, VK_PAD_SLOTS);
         const int had = padFingers();
@@ -426,8 +427,15 @@ public:
         for (int k = 0; k < n; k++) {
             auto s = std::find_if(pad, pad + VK_PAD_SLOTS, [&](const Pad &p) { return p.id == ids[k]; });
             if (s == pad + VK_PAD_SLOTS) continue;
-            s->finger.add({at, padX(xy[2 * k]), padY(xy[2 * k + 1])});
+            const touch::Reading r{at, padX(xy[2 * k]), padY(xy[2 * k + 1])};
+            if (now) s->finger.begin(r); else s->finger.add(r);        // begun anew, the next picture cannot go back behind it
             known++;
+        }
+        if (now && known == n && n == had && click == padClick) {
+            bool moved = false;
+            for (int i = 0; i < VK_PAD_SLOTS; i++) if (pad[i].id >= 0) moved |= placePad(i, pad[i].finger.last());
+            if (moved) flushPad(at);
+            return;
         }
         if (known == n && n == had && click == padClick) {
             if (n && !std::exchange(following, true)) post([this] { armTouch(nowNs()); });
@@ -437,8 +445,14 @@ public:
         int64_t read = 0;
         for (const Pad &p : pad) if (p.id >= 0) read = std::max(read, p.finger.last().at);
         bool moved = false;
-        for (int i = 0; i < VK_PAD_SLOTS; i++) if (pad[i].id >= 0) moved |= placePad(i, pad[i].finger.last());
-        if (moved) flushPad(std::min(read, at));
+        for (int i = 0; i < VK_PAD_SLOTS; i++) {
+            if (pad[i].id < 0) continue;
+            // The last picture may have been a little ahead of a finger that is lifted while it moves. Back to where it was read last
+            // would be a step the other way, and take from the speed with which the page is to run on.
+            const bool ahead = std::find(ids, ids + n, pad[i].id) == ids + n && pad[i].finger.last().at <= padShown;
+            if (!ahead) moved |= placePad(i, pad[i].finger.last());
+        }
+        if (moved) flushPad(std::max(std::min(read, at), padShown));
         for (int i = 0; i < VK_PAD_SLOTS; i++) {
             if (pad[i].id < 0 || std::find(ids, ids + n, pad[i].id) != ids + n) continue;
             pad[i].id = -1;
@@ -1297,6 +1311,7 @@ private:
     // Where the touchpad's fingers were at t, for a picture; false when all rest.
     bool followPad(int64_t t) {
         bool moved = false, moving = false;
+        padShown = t;
         for (int i = 0; i < VK_PAD_SLOTS; i++) {
             if (pad[i].id < 0) continue;
             moved |= placePad(i, pad[i].finger.at(t));
@@ -1401,6 +1416,7 @@ private:
     bool keys[KEY_CNT]{};
     struct Slot { bool down = false; int x = 0, y = 0; touch::Finger finger; } slots[VK_SLOTS];
     struct Pad { int id = -1, x = 0, y = 0; touch::Finger finger; } pad[VK_PAD_SLOTS];     // id: Android's
+    int64_t padShown = 0;       // the moment that the last picture showed the touchpad's fingers at
     bool padClick = false;
     int penTool = 0, penState = 0;
     bool following = false;  // the touch timer runs
@@ -1458,7 +1474,7 @@ void second(const Mode &mode, const char *name) { if (auto s = get()) s->second(
 void input(int type, int a, int b, int c, int d) { if (auto s = get()) s->input(type, a, b, c, d); }
 void finger(int slot, FingerEvent what, float x, float y, int64_t at) { if (auto s = get()) s->finger(slot, what, x, y, at); }
 void pen(const PenReading &r, int64_t at) { if (auto s = get()) s->pen(r, at); }
-void touchpad(const int *ids, const float *xy, int n, bool click, int64_t at) { if (auto s = get()) s->touchpad(ids, xy, n, click, at); }
+void touchpad(const int *ids, const float *xy, int n, bool click, int64_t at, bool now) { if (auto s = get()) s->touchpad(ids, xy, n, click, at, now); }
 void tabletMode(bool on) { if (auto s = get()) s->tabletMode(on); }
 int calmEvent() { return fcntl(paceEvent(), F_DUPFD_CLOEXEC, 3); }
 bool isCalm() {

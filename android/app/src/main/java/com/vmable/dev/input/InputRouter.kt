@@ -504,7 +504,24 @@ class InputRouter(private val config: () -> InputConfig) {
     private val padIds = IntArray(16)
     private val padXy = FloatArray(32)
 
+    /** The zones that the user has made on the touchpad. */
+    val zones: TouchMapper = TouchMapper(object : TouchMapper.Out {
+        private val main = Handler(Looper.getMainLooper())
+        private val tick = Runnable { tock() }
+        private fun tock() = mine().tick(SystemClock.uptimeMillis() * 1_000_000)
+        private fun mine(): TouchMapper = this@InputRouter.zones
+
+        override fun pad(ids: IntArray, xy: FloatArray, n: Int, click: Boolean, ns: Long, now: Boolean) = NativeBridge.touchpad(ids, xy, n, click, ns, now)
+        override fun run(action: String) { LinuxSession.current.value?.mapping?.run(action) }
+        override fun slide(what: Slide, mm: Float) { LinuxSession.current.value?.mapping?.slide(what, mm) }
+        override fun wake(ns: Long?) {
+            main.removeCallbacks(tick)
+            if (ns != null) main.postAtTime(tick, ns / 1_000_000 + 1)
+        }
+    })
+
     private fun liftFromTouchpad() {
+        zones.reset()
         if (NativeBridge.screenRunning) NativeBridge.touchpad(padIds, padXy, 0, false, System.nanoTime())
     }
 
@@ -526,8 +543,11 @@ class InputRouter(private val config: () -> InputConfig) {
                 padXy[2 * n + 1] = (y(p) - high.min) / high.range
                 n++
             }
-            NativeBridge.touchpad(padIds, padXy, n, click, ns)
+            zones.frame(padIds, padXy, n, click, ns)
         }
+        zones.app = LinuxSession.current.value?.mapping?.program?.value.orEmpty()
+        // Some do not say how large they are.
+        if (wide.resolution > 0 && high.resolution > 0) { zones.wide = wide.range / wide.resolution; zones.high = high.range / high.resolution }
         for (h in 0 until e.historySize) say(e.getHistoricalEventTime(h) * 1_000_000, { e.getHistoricalX(it, h) }, { e.getHistoricalY(it, h) })
         say(e.eventTime * 1_000_000, { e.getX(it) }, { e.getY(it) })
         return true

@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vmable.dev.R
@@ -34,7 +35,11 @@ internal fun SharingPage() {
     val media by sharing.media.on.collectAsStateWithLifecycle()
     val may by sharing.allowed.collectAsStateWithLifecycle()
     var browser by remember { mutableStateOf(sharing.browser) }
-    LifecycleResumeEffect(Unit) { sharing.look(); Notices.bind(); onPauseOrDispose { } }
+    val brightness by sharing.brightness.on.collectAsStateWithLifecycle()
+    val quiet by sharing.quiet.on.collectAsStateWithLifecycle()
+    var mayBrightness by remember { mutableStateOf(sharing.mayBrightness()) }
+    var mayQuiet by remember { mutableStateOf(sharing.mayQuiet()) }
+    LifecycleResumeEffect(Unit) { sharing.look(); mayBrightness = sharing.mayBrightness(); mayQuiet = sharing.mayQuiet(); Notices.bind(); onPauseOrDispose { } }
     // Only the user can allow this, on Android's own page. It also lists the apps that can be left out.
     val androidsPage = {
         runCatching {
@@ -54,6 +59,16 @@ internal fun SharingPage() {
         if (fromAndroid && !may) Text(stringResource(R.string.share_restricted), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (fromAndroid && may) OutlinedButton({ androidsPage() }, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.share_choose_apps)) }
         SwitchRow(stringResource(R.string.share_to_android), stringResource(R.string.share_to_android_about), toAndroid, sharing.toAndroid::set)
+    }
+    SectionCard(stringResource(R.string.share_device)) {
+        SwitchRow(stringResource(R.string.share_brightness), stringResource(R.string.share_brightness_about), brightness && mayBrightness) { on ->
+            sharing.brightness.set(on)
+            if (on && !mayBrightness) runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, "package:${context.packageName}".toUri())) }
+        }
+        SwitchRow(stringResource(R.string.share_quiet), stringResource(R.string.share_quiet_about), quiet && mayQuiet) { on ->
+            sharing.quiet.set(on)
+            if (on && !mayQuiet) runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+        }
     }
     SectionCard(stringResource(R.string.share_media)) {
         SwitchRow(stringResource(R.string.share_media_on), stringResource(R.string.share_media_about), media, sharing.media::set)

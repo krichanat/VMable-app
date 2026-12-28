@@ -10,7 +10,7 @@ cp -a native/guest/. $OUT/
 update-desktop-database $OUT/usr/local/lib/vmable/share/applications       # which files "Open in Android" is for
 # the compositor's side of the virtual screen
 scripts/gcc-arm64 -O2 -g -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter -fPIC -fvisibility=hidden -shared \
-    native/kms/vmable-kms.c native/kms/finger-fixes.c native/kms/finger-mouse.c native/kms/scroll-speed.c native/kms/panel-rate.c -o $OUT/usr/local/lib/vmable/libvmable-kms.so -Wl,-soname,libvmable-kms.so -lm
+    native/kms/vmable-kms.c native/kms/finger-fixes.c native/kms/finger-mouse.c native/kms/scroll-speed.c native/kms/title-drag.c native/kms/panel-rate.c -o $OUT/usr/local/lib/vmable/libvmable-kms.so -Wl,-soname,libvmable-kms.so -lm
 # the speaker and the microphone
 I=vm/native/sysroot/usr/include
 scripts/gcc-arm64 -O2 -g -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter -Wno-sign-compare -D_GNU_SOURCE -D_REENTRANT \

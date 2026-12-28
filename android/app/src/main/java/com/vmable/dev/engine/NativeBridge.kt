@@ -94,8 +94,9 @@ object NativeBridge {
     /**
      * One reading of a touchpad: the [count] fingers on it now, their [ids] and in [xy] x and y of each, 0..1 of its size.
      * Ubuntu has a touchpad for them, so GNOME makes of them what it does on a laptop. No fingers: they were lifted.
+     * [now]: movement goes at once and not with the next picture.
      */
-    external fun touchpad(ids: IntArray, xy: FloatArray, count: Int, click: Boolean, timeNs: Long)
+    external fun touchpad(ids: IntArray, xy: FloatArray, count: Int, click: Boolean, timeNs: Long, now: Boolean = false)
 
     /** Like folding a laptop into a tablet: GNOME offers its own keyboard when a finger touches a text field. */
     external fun tabletMode(on: Boolean)

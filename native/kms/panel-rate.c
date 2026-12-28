@@ -14,9 +14,15 @@
  * only a 32nd of one is made up for with each that follows. When one in ten is missed, windows jump every second or two. So
  * after each picture the clock forgets where its animations are, and they go on from when the next one will be seen, which it
  * knows: as when an animation starts, and as in all of GNOME before 51.
+ *
+ * And mutter gives each picture the time it is meant for. The thread that hands them on (meta-kms-crtc.c) counts refreshes by the
+ * mode, so at 60 Hz every picture seemed to be for a later refresh than the next. It asked again and again, without a pause, until
+ * the right refresh was over: every third picture was missing and a core was busy for nothing. Without that time it hands them on
+ * at once, and the app shows each at the next refresh anyway.
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -58,7 +64,17 @@ struct frame_clock {
 
 struct type_query { size_t type; const char *name; unsigned class_size, instance_size; };       /* GTypeQuery */
 
+/* The start of ClutterFrame, clutter-frame-private.h of mutter 51 */
+struct frame {
+    int uses;
+    void *release;
+    int64_t count;
+    int has_expected, is_target;
+    int64_t expected;
+};
+
 float panel_rate(const char *output);           /* vmable-kms.c */
+bool panel_is_slower(void);
 
 static void *(*clock_of)(void *);
 static float (*rate_of)(void *);
@@ -100,4 +116,16 @@ __attribute__((visibility("default"))) void clutter_stage_view_notify_presented(
     if (clock && fits(clock, output))
         clock->timeline_time = 0;
     next(view, info);
+}
+
+/* mutter asks this before it draws (on_before_update in meta-wayland.c), after the clock has filled in the picture's times. */
+__attribute__((visibility("default"))) int clutter_frame_get_expected_presentation_time(struct frame *f, int64_t *time)
+{
+    static int (*next)(struct frame *, int64_t *);
+    if (!next)
+        next = dlsym(RTLD_NEXT, "clutter_frame_get_expected_presentation_time");
+    const int known = next(f, time);
+    if (known && f->has_expected == 1 && f->expected == *time && f->is_target == 1 && panel_is_slower())
+        f->is_target = 0;
+    return known;
 }

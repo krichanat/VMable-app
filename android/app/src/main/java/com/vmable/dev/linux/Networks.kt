@@ -52,6 +52,7 @@ class Networks(private val linux: LinuxSession) : Service {
     private val accessPoints = LinkedHashMap<String, String>()      // BSSID -> object path
     private var joining: Link? = null                               // chosen in GNOME, not there yet
     private var bssid: String? = null
+    private var mobile: Mobile? = null
 
     override fun start(system: Bus, session: Bus) {
         bus = system
@@ -69,7 +70,9 @@ class Networks(private val linux: LinuxSession) : Service {
             iface("$NM.DnsManager") { prop("Mode", "s", "default"); prop("RcManager", "s", "file"); prop("Configuration", "aa{sv}", emptyList<Any>()) }
         }
         if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI)) device(WIFI, 2, "wlan0")
+        system.export(MODEM) { modem() }
         system.own(NM)
+        system.own(MM)
 
         linux.handler.post { showRadio(); showAccessPoints() }
         for (t in listOf(TRANSPORT_WIFI, TRANSPORT_ETHERNET, TRANSPORT_CELLULAR)) {
@@ -89,6 +92,7 @@ class Networks(private val linux: LinuxSession) : Service {
     override fun stop() {
         for (c in callbacks + defaults) runCatching { connectivity.unregisterNetworkCallback(c) }
         runCatching { context.unregisterReceiver(receiver) }
+        mobile?.end()
     }
 
     /** The user answered Android's permission question. */
@@ -128,7 +132,8 @@ class Networks(private val linux: LinuxSession) : Service {
 
     private fun add(n: Network, transport: Int): Link {
         val device = when (transport) { TRANSPORT_WIFI -> WIFI; TRANSPORT_ETHERNET -> WIRED; else -> MOBILE }
-        if (transport != TRANSPORT_WIFI) device(device, 1, connectivity.getLinkProperties(n)?.interfaceName ?: "eth0")
+        if (transport != TRANSPORT_WIFI) device(device, if (transport == TRANSPORT_CELLULAR) 8 else 1, connectivity.getLinkProperties(n)?.interfaceName ?: "eth0")
+        if (transport == TRANSPORT_CELLULAR && mobile == null) mobile = Mobile(linux, ::showMobile).also { it.begin() }
         joining?.takeIf { it.device == device }?.let(::dropJoining)
         val link = Link(transport, device, ++numbers)
         links[n] = link
@@ -145,6 +150,7 @@ class Networks(private val linux: LinuxSession) : Service {
             showAccessPoints()
         } else {
             bus.unexport(link.device)
+            if (links.values.none { it.transport == TRANSPORT_CELLULAR }) { mobile?.end(); mobile = null }
         }
         showState()
     }
@@ -167,6 +173,19 @@ class Networks(private val linux: LinuxSession) : Service {
             bus.emit(link.settings, "$NM.Settings.Connection", "Updated")
         }
         showState()
+    }
+
+    private fun showMobile(m: Mobile) {
+        val technology = when (m.generation) { "5G" -> 0x8000; "4G" -> 0x4000; "3G" -> 0x20; "2G" -> 0x2; else -> 0 }
+        bus.update(MODEM, "$MM.Modem", "SignalQuality" to listOf(m.quality, true), "AccessTechnologies" to technology)
+        bus.update(MODEM, "$MM.Modem.Modem3gpp", "OperatorName" to m.operator, "OperatorCode" to m.operatorCode)
+        showSignal()
+    }
+
+    /** "4G" beside the bars, while they are what the bar shows. */
+    private fun showSignal() {
+        val m = mobile?.takeIf { links[default]?.transport == TRANSPORT_CELLULAR }
+        linux.mapping.signal.value = m?.generation.orEmpty() to m?.words.orEmpty()
     }
 
     private fun showAddresses(link: Link, p: LinkProperties) {
@@ -202,6 +221,7 @@ class Networks(private val linux: LinuxSession) : Service {
             "ActivatingConnection" to (joining?.active ?: "/"),
             "Metered" to if (c?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false) 1 else 2)
         bus.update("$ROOT/Settings", "$NM.Settings", "Connections" to (links.values + listOfNotNull(joining)).map { it.settings })
+        showSignal()
         if (old != state) bus.emit(ROOT, NM, "StateChanged", "u", listOf(state))
     }
 
@@ -278,6 +298,8 @@ class Networks(private val linux: LinuxSession) : Service {
     // ---------------------------------------------------------------- what GNOME asks for
 
     private fun panel() = linux.show(Intent(Settings.Panel.ACTION_WIFI))
+    /** The one with mobile data in it. */
+    private fun internet() = linux.show(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
 
     /** The user picked a network: Android has to do it, and its panel says so. */
     private fun join(ap: String): Link {
@@ -342,7 +364,7 @@ class Networks(private val linux: LinuxSession) : Service {
         method("ActivateConnection", "ooo", "o") { listOf(join(it.arg(2)).active) }
         method("AddAndActivateConnection", "a{sa{sv}}oo", "oo") { c -> join(c.arg(2)).let { listOf(it.settings, it.active) } }
         method("AddAndActivateConnection2", "a{sa{sv}}ooa{sv}", "ooa{sv}") { c -> join(c.arg(2)).let { listOf(it.settings, it.active, emptyMap<String, Variant>()) } }
-        method("DeactivateConnection", "o") { panel(); emptyList() }
+        method("DeactivateConnection", "o") { c -> if (bus.get(c.arg(0), "$NM.Connection.Active", "Type") == "gsm") internet() else panel(); emptyList() }
         method("Sleep", "b") { emptyList() }
         method("Enable", "b") { emptyList() }
         method("Reload", "u") { emptyList() }
@@ -378,14 +400,14 @@ class Networks(private val linux: LinuxSession) : Service {
 
     // ---------------------------------------------------------------- objects
 
-    private fun typeOf(l: Link) = if (l.transport == TRANSPORT_WIFI) "802-11-wireless" else "802-3-ethernet"
+    private fun typeOf(l: Link) = when (l.transport) { TRANSPORT_WIFI -> "802-11-wireless"; TRANSPORT_CELLULAR -> "gsm"; else -> "802-3-ethernet" }
     private fun uuidOf(l: Link) = UUID.nameUUIDFromBytes("${typeOf(l)}/${l.name}".toByteArray()).toString()
 
     private fun device(path: String, type: Int, name: String) {
         if (bus.find(path) != null) return
         bus.export(path) {
             iface("$NM.Device") {
-                prop("Udi", "s", "/sys/devices/virtual/net/$name")
+                prop("Udi", "s", if (type == 8) MODEM else "/sys/devices/virtual/net/$name")
                 prop("Path", "s", "")
                 prop("Interface", "s", name)
                 prop("IpInterface", "s", name)
@@ -413,7 +435,7 @@ class Networks(private val linux: LinuxSession) : Service {
                 prop("InterfaceFlags", "u", 0x10003)
                 prop("HwAddress", "s", "02:00:00:00:00:00")
                 prop("Ports", "ao", emptyList<String>())
-                method("Disconnect") { panel(); emptyList() }
+                method("Disconnect") { if (type == 8) internet() else panel(); emptyList() }
                 method("Delete") { throw DBusError.notSupported("a real device") }
                 method("Reapply", "a{sa{sv}}tu") { emptyList() }
                 signal("StateChanged", "uuu")
@@ -441,6 +463,9 @@ class Networks(private val linux: LinuxSession) : Service {
                     emptyList()
                 }
                 signal("AccessPointAdded", "o"); signal("AccessPointRemoved", "o")
+            } else if (type == 8) iface("$NM.Device.Modem") {
+                for (p in listOf("ModemCapabilities", "CurrentCapabilities")) prop(p, "u", 0x4c)        // GSM/UMTS, LTE, 5G NR
+                for (p in listOf("DeviceId", "OperatorCode", "Apn")) prop(p, "s", "")
             } else iface("$NM.Device.Wired") {
                 prop("HwAddress", "s", "02:00:00:00:00:00")
                 prop("PermHwAddress", "s", "02:00:00:00:00:00")
@@ -451,6 +476,25 @@ class Networks(private val linux: LinuxSession) : Service {
         }
         bus.emit(ROOT, NM, "DeviceAdded", "o", listOf(path))
         bus.update(ROOT, NM, "Devices" to devices(), "AllDevices" to devices())
+    }
+
+    /**
+     * org.freedesktop.ModemManager1, as much of it as GNOME's bars read. It is not in a list of modems, so that Settings does not offer
+     * to unlock a SIM card or to choose an operator: that is Android's.
+     */
+    private fun BusObject.modem() {
+        iface("$MM.Modem") {
+            prop("SignalQuality", "(ub)", listOf(0, false))
+            prop("AccessTechnologies", "u", 0)
+            prop("State", "i", 11)      // connected
+            for (p in listOf("Manufacturer", "Model", "Revision", "EquipmentIdentifier", "DeviceIdentifier", "Device", "PrimaryPort")) prop(p, "s", "")
+        }
+        iface("$MM.Modem.Modem3gpp") {
+            prop("OperatorName", "s", "")
+            prop("OperatorCode", "s", "")
+            prop("RegistrationState", "u", 1)
+        }
+        iface("$MM.Modem.ModemCdma") { prop("Sid", "u", 0); prop("Nid", "u", 0) }
     }
 
     private var trafficMs = 0
@@ -553,13 +597,15 @@ class Networks(private val linux: LinuxSession) : Service {
             val keys = bssid?.let { accessPoints[it] }?.let { bus.get(it, "$NM.AccessPoint", "RsnFlags") as? Number }?.toInt() ?: 0
             if (keys != 0) put("802-11-wireless-security", mapOf("key-mgmt" to Variant("s",
                 when { keys and 0x100 != 0 -> "wpa-psk"; keys and 0x400 != 0 -> "sae"; keys and 0x800 != 0 -> "owe"; else -> "wpa-eap" })))
-        } else put("802-3-ethernet", emptyMap())
+        } else put(typeOf(l), emptyMap())
         for (ip in listOf("ipv4", "ipv6")) put(ip, mapOf("method" to Variant("s", "auto")))
     }
 
     private companion object {
         const val NM = "org.freedesktop.NetworkManager"
         const val ROOT = "/org/freedesktop/NetworkManager"
+        const val MM = "org.freedesktop.ModemManager1"
+        const val MODEM = "/org/freedesktop/ModemManager1/Modem/0"
         const val WIFI = "$ROOT/Devices/1"
         const val WIRED = "$ROOT/Devices/2"
         const val MOBILE = "$ROOT/Devices/3"

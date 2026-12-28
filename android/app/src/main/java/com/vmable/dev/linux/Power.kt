@@ -262,7 +262,15 @@ class PowerProfiles(private val linux: LinuxSession) : Service {
 internal fun brightnessNow(context: Context): Int {
     val r = context.contentResolver
     val now = android.provider.Settings.System.getInt(r, android.provider.Settings.System.SCREEN_BRIGHTNESS, 128)
-    // Some makers count to 4095 or more instead of 255.
-    val max = generateSequence(255) { it * 2 + 1 }.first { it >= now }
-    return (1000f * now / max).roundToInt().coerceIn(10, 1000)
+    return (1000f * now / brightest(now)).roundToInt().coerceIn(10, 1000)
+}
+
+/** What Android's own setting is for 0..1000. Never quite dark: nobody could find the way back. */
+internal fun systemBrightness(value: Int, max: Int) = (value.coerceIn(10, 1000) * max / 1000f).roundToInt()
+
+/** Android's setting counts to 255, but some makers' to 4095 or more. ColorOS says how far. */
+internal fun brightest(now: Int) = oplusBrightest ?: generateSequence(255) { it * 2 + 1 }.first { it >= now }   // shortcut: too low on another maker's dark screen, when one turns up that says its own maximum elsewhere
+private val oplusBrightest by lazy {
+    runCatching { Runtime.getRuntime().exec(arrayOf("getprop", "sys.oplus.multibrightness")).inputStream.bufferedReader().use { it.readText() }.trim().toInt() }
+        .getOrNull()?.takeIf { it >= 255 }
 }

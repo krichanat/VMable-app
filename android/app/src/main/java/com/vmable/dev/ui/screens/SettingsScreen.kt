@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Power
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.runtime.LaunchedEffect
@@ -98,6 +99,7 @@ enum class Section(@param:StringRes val title: Int, val icon: ImageVector, @para
     Display(R.string.set_display, Icons.Outlined.DisplaySettings, R.string.set_display_about),
     Input(R.string.set_input, Icons.Outlined.Keyboard, R.string.set_input_about),
     Gestures(R.string.gestures, Icons.Outlined.TouchApp, R.string.gestures_about),
+    Mapping(R.string.mapping, Icons.Outlined.Gesture, R.string.mapping_about),
     Language(R.string.language, Icons.Outlined.Language, R.string.language_about),
     Login(R.string.login, Icons.Outlined.Lock, R.string.login_about),
     Camera(R.string.set_camera, Icons.Outlined.PhotoCamera, R.string.set_camera_about),
@@ -121,8 +123,8 @@ fun SettingsScreen(native: Boolean, open: Section? = null) {
     val nav = rememberListDetailPaneScaffoldNavigator<Section>()
     val scope = rememberCoroutineScope()
     // Nothing is emulated for a native Ubuntu, so there is no hardware to choose.
-    val own = listOf(Section.Language, Section.Display, Section.Gestures, Section.Input, Section.Login, Section.Integration, Section.Camera, Section.About)
-    val sections = if (native) own else Section.entries - Section.Language - Section.Gestures - Section.Login - Section.Camera - Section.About
+    val own = listOf(Section.Language, Section.Display, Section.Gestures, Section.Mapping, Section.Input, Section.Login, Section.Integration, Section.Camera, Section.About)
+    val sections = if (native) own else Section.entries - Section.Language - Section.Gestures - Section.Mapping - Section.Login - Section.Camera - Section.About
     LaunchedEffect(open) { if (open != null) nav.navigateTo(ListDetailPaneScaffoldRole.Detail, open) }
     val section = nav.currentDestination?.contentKey?.takeIf { it in sections } ?: sections.first()
     val both = nav.scaffoldValue[ListDetailPaneScaffoldRole.List] != PaneAdaptedValue.Hidden && nav.scaffoldValue[ListDetailPaneScaffoldRole.Detail] != PaneAdaptedValue.Hidden
@@ -173,6 +175,7 @@ fun SettingsScreen(native: Boolean, open: Section? = null) {
                             Section.Display -> DisplaySettings(vm, save)
                             Section.Input -> InputSettings(vm, save)
                             Section.Gestures -> GestureSettings(vm, save)
+                            Section.Mapping -> MappingPage()
                             Section.Language -> LanguagePage()
                             Section.Login -> LoginPage()
                             Section.Camera -> CameraPage()

@@ -12,7 +12,7 @@ cameras, battery, Wi-Fi, Bluetooth, drives.
 The app can also run Windows and other systems in an emulated machine ([VM mode](#vm-mode)). That is much slower and is not
 being worked on at the moment.
 
-> **Status: experimental, version 0.1.14.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
+> **Status: experimental, version 0.1.15.** Made and tested on one tablet first, the OPPO Pad 3 Pro. See
 > [Devices](#devices) and [Known limits](#known-limits).
 
 [ภาษาไทย](#ภาษาไทย) · [What works](#what-works) · [Install](#install) · [How it works](#how-it-works) ·
@@ -66,7 +66,7 @@ VMable คือแอป Android ที่เอา **Ubuntu Desktop 26.10 ต�
 | **System menus** | Battery (also of the Bluetooth keyboard, pen, headphones and speakers that report it to Android), power mode, brightness, Wi-Fi, Bluetooth, location, airplane mode, time and host name |
 | **Software** | `apt`, `sudo`, GNOME Software, Flatpak from Flathub, updates with "Restart & Update" |
 | **Storage** | A size for Ubuntu's disk, more disks beside it, USB drives, memory cards and the files of Android itself (drive "Android") in Files |
-| **With Android** | Shared clipboard (text and pictures), notifications both ways, music controls both ways, "Share" from any Android app to Ubuntu, files and links from Ubuntu to Android's apps, and, with a button on the Apps page, Android's apps in GNOME's list. The other switches are in Settings, Integration |
+| **With Android** | Shared clipboard (text and pictures), one brightness and one Do Not Disturb for both (once you allow each in Settings, Integration), notifications both ways, music controls both ways, "Share" from any Android app to Ubuntu, files and links from Ubuntu to Android's apps, and, with a button on the Apps page, Android's apps in GNOME's list. The other switches are in Settings, Integration |
 | **Pen** | In programs for drawing and handwriting a drawing tablet: pressure, tilt, hovering, the eraser and the buttons. In all others it scrolls and taps like a finger; with its button held, dragging selects and a tap right-clicks. A slide on the barrel of an OPPO Pencil 2 Pro moves the page |
 | **Login** | Log Out, Lock and Suspend in GNOME's power menu, and a password if you want one: GNOME's login page then asks for it at the start, after Log Out and after a lock. Automatic login and the lock screen have switches in Settings, Login and lock screen. Not fully tested yet, see [Known limits](#known-limits) |
 | **Printing** | CUPS, and network printers that announce themselves |
@@ -182,8 +182,19 @@ and uses GNOME's keyboard. *Capture* gives connected mice and keyboards to Ubunt
 ### Keyboard and touchpad
 
 A touchpad on a keyboard cover is a real touchpad in Ubuntu: GNOME sets its speed, two fingers scroll and three fingers open the
-overview or change the desktop. How far two fingers scroll: `gsettings set org.gnome.desktop.peripherals.touchpad scroll-speed 0.1` (the default). The pointer then stays in Ubuntu, so tap VMable's button with a finger. Alt+Tab goes to Ubuntu
+overview or change the desktop. With the pointer on a title bar, two fingers move the window. How far two fingers scroll: `gsettings set org.gnome.desktop.peripherals.touchpad scroll-speed 0.1` (the default). The pointer then stays in Ubuntu, so tap VMable's button with a finger. Alt+Tab goes to Ubuntu
 (Android 16 QPR1 or newer), and a Back key on such a keyboard is Esc.
+
+**Zones on the touchpad (experimental)** (*Settings > Touchpad zones*): parts of the touchpad that do what you choose. Paint a zone of any shape with your
+fingers on the real touchpad, see the trails and correct them with the eraser, then tap the screen. Or add a rectangle or circle and set it to half a millimetre. For one to four fingers each, a tap, two taps, a hold and a slide in
+each direction can scroll, change volume, brightness or zoom, run one of 182 commands of GNOME, press your own key combination or open a program. One tap opens no
+program, since it happens by accident. What you leave empty works as always, a zone can belong to some programs only, and it can
+switch off what you do not want there. The switch is also in Ubuntu's quick settings, with one for each zone.
+
+### Mobile data
+
+When the device is online with mobile data, Ubuntu shows signal bars with 4G or 5G beside them. Quick settings add the strength in dBm and, where the modem tells
+it and VMable may use the location, about how far away the mast is.
 
 ## How it works
 

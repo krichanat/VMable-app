@@ -61,7 +61,7 @@
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static int (*type_of)(const void *event);
-static int begun = 9, moved = 10, lifted = 11, taken_back = 12;        /* CLUTTER_TOUCH_* in mutter 51; looked up by name below */
+static int begun = 9, moved = 10, lifted = 11, taken_back = 12, scrolled = 8;        /* CLUTTER_TOUCH_* in mutter 51; looked up by name below */
 static uintptr_t mutter, mutter_end;            /* where libmutter-NN.so is (not libmutter-clutter-NN.so and the others) */
 static _Thread_local bool taking_back;          /* mutter is busy with such an event */
 
@@ -100,6 +100,8 @@ static void look(void)
         lifted = v->value;
     if ((v = by_name(types, "CLUTTER_TOUCH_CANCEL")))
         taken_back = v->value;
+    if ((v = by_name(types, "CLUTTER_SCROLL")))
+        scrolled = v->value;
 }
 
 EXPORT int clutter_event_type(const void *event)
@@ -111,6 +113,12 @@ EXPORT int clutter_event_type(const void *event)
         return type;
     taking_back = type == taken_back;
     return taking_back ? lifted : type;
+}
+
+bool is_scroll(const void *event)
+{
+    pthread_once(&once, look);
+    return type_of(event) == scrolled;
 }
 
 enum touch_is touch_type(const void *event)
@@ -403,6 +411,16 @@ EXPORT void wl_resource_add_destroy_listener(struct wl_resource *resource, struc
         listener->link.prev = listener->link.next = &listener->link;       /* mutter takes it out of its list later */
 }
 
+/* Two fingers on a touchpad, on their way to a program: mutter says before each distance that it is theirs. */
+static void watch_scroll(struct wl_resource *pointer, uint32_t event, union wl_argument *a)
+{
+    static struct wl_resource *whose;
+    if (event == WL_POINTER_AXIS_SOURCE)
+        whose = a[0].u == WL_POINTER_AXIS_SOURCE_FINGER ? pointer : NULL;
+    else if (event == WL_POINTER_AXIS && whose == pointer && scrolls_short(wl_resource_get_client(pointer)))
+        a[2].f = wl_fixed_from_double(wl_fixed_to_double(a[2].f) * SHORT);
+}
+
 EXPORT void wl_resource_post_event(struct wl_resource *resource, uint32_t event, ...)
 {
     if (!resource)
@@ -431,6 +449,8 @@ EXPORT void wl_resource_post_event(struct wl_resource *resource, uint32_t event,
         watch_finger(resource, event, args);
     else if (!strcmp(is->name, "zwp_text_input_v3"))
         watch_text(wl_resource_get_client(resource), event);
+    else if (!strcmp(is->name, "wl_pointer"))
+        watch_scroll(resource, event, args);
     wl_resource_post_event_array(resource, event, args);
 }
 

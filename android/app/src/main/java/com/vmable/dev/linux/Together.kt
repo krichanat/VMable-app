@@ -10,7 +10,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -38,6 +41,8 @@ class Together(private val linux: LinuxSession) : Service {
         bus = session
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.channel_ubuntu), NotificationManager.IMPORTANCE_DEFAULT))
         ContextCompat.registerReceiver(context, swiped, IntentFilter(SWIPED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(context, quietChanged, IntentFilter(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        context.contentResolver.registerContentObserver(Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS), false, light)
         session.export(PATH) {
             iface(NAME) {
                 fromShell("Ready", "") { ready() }
@@ -47,6 +52,7 @@ class Together(private val linux: LinuxSession) : Service {
                 fromShell("Gone", "u") { notifications.cancel(TAG_UBUNTU, it.arg<Long>(0).toInt()) }
                 fromShell("Clicked", "si") { Notices.current?.clicked(it.arg(0), it.arg(1)) }
                 fromShell("Closed", "s") { Notices.current?.closed(it.arg(0)) }
+                fromShell("Quiet", "b") { quiet(it.arg(0)) }
                 method("Hand", "asb") { hand(it.arg<List<*>>(0).filterIsInstance<String>(), it.arg(1)); emptyList() }
                 method("Launch", "s") { launch(it.arg(0)); emptyList() }
             }
@@ -57,7 +63,10 @@ class Together(private val linux: LinuxSession) : Service {
     override fun stop() {
         bus = null
         Notices.end()
+        shellReady = false
         runCatching { context.unregisterReceiver(swiped) }
+        runCatching { context.unregisterReceiver(quietChanged) }
+        context.contentResolver.unregisterContentObserver(light)
         clearNotifications()
     }
 
@@ -82,6 +91,8 @@ class Together(private val linux: LinuxSession) : Service {
         last = null
         seen = 0
         if (focused) lookAtClipboard()
+        shellReady = true
+        tellSettings()
         Notices.again()
         linux.androidApps.again()
     }
@@ -152,7 +163,61 @@ class Together(private val linux: LinuxSession) : Service {
     fun focus(has: Boolean) {
         focused = has
         clipboard.removePrimaryClipChangedListener(changed)
-        if (has) { clipboard.addPrimaryClipChangedListener(changed); lookAtClipboard() }
+        if (has) { clipboard.addPrimaryClipChangedListener(changed); lookAtClipboard(); linux.handler.post(::tellSettings) }     // back from Android's page, maybe with a new permission
+    }
+
+    // ---------------------------------------------------------------- brightness and Do Not Disturb: Android's own
+
+    @Volatile private var shellReady = false
+    private val lock = Any()
+    private var written = -1        // what this wrote last, in Android's numbers
+    private var told = 0L
+
+    private fun sharesBrightness() = sharing.brightness.on.value && sharing.mayBrightness()
+    private fun sharesQuiet() = sharing.quiet.on.value && sharing.mayQuiet()
+
+    private fun tellSettings() {
+        if (!shellReady) return
+        if (sharesBrightness()) { linux.brightness.value = null; tellBrightness() }
+        if (sharesQuiet()) tellQuiet()
+    }
+
+    /** From GNOME's slider. False: the user does not share it, so only the desktop's window can change. */
+    fun setBrightness(value: Int): Boolean {
+        if (!sharesBrightness()) return false
+        // GNOME starts with the brightness of last time, and says again what it has just been told: neither is the user's wish.
+        if (!shellReady || SystemClock.uptimeMillis() - told < ECHO) return true
+        synchronized(lock) {
+            val r = context.contentResolver
+            written = systemBrightness(value, brightest(Settings.System.getInt(r, Settings.System.SCREEN_BRIGHTNESS, 0)))
+            return runCatching { Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS, written) }.getOrDefault(false)
+        }
+    }
+
+    private val light = object : ContentObserver(linux.handler) {
+        override fun onChange(self: Boolean) {
+            if (!shellReady || !sharesBrightness()) return
+            val ours = synchronized(lock) { Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 0) == written }
+            if (!ours) tellBrightness()
+        }
+    }
+
+    private fun tellBrightness() {
+        told = SystemClock.uptimeMillis()
+        tell("Brightness", "d", listOf(brightnessNow(context) / 1000.0))
+    }
+
+    private fun quietNow() = notifications.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL
+    private fun tellQuiet() = tell("SetQuiet", "b", listOf(quietNow()))
+
+    private fun quiet(on: Boolean) {
+        if (!sharesQuiet() || on == quietNow()) return
+        notifications.setInterruptionFilter(if (on) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL)
+        linux.handler.postDelayed(::tellQuiet, ECHO)       // Android lets an app end only what it began: then the switch goes back
+    }
+
+    private val quietChanged = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { if (shellReady && sharesQuiet()) tellQuiet() }
     }
 
     // ---------------------------------------------------------------- Ubuntu's notifications
@@ -272,6 +337,7 @@ class Together(private val linux: LinuxSession) : Service {
         private const val ACTION = "com.vmable.dev.ACTION"
         private const val LONGEST = 200_000         // letters: an Android transaction takes 1 MB with everything
         private const val MOST = 100
+        private const val ECHO = 500L               // ms
         private val SCHEMES = listOf("http", "https", "mailto", "tel", "sms", "geo")
     }
 }

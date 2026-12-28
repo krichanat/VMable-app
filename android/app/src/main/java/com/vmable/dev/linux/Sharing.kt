@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.provider.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -30,6 +31,12 @@ class Sharing(private val context: Context) {
     val media = Switch("media", true)
     /** Android's apps in GNOME's list. */
     val apps = Switch("apps", false)
+
+    /** Ubuntu's slider moves Android's brightness, and Do Not Disturb is one for both. Android has to allow each. */
+    val brightness = Switch("brightness", true)
+    val quiet = Switch("quiet", true)
+    fun mayBrightness() = Settings.System.canWrite(context)
+    fun mayQuiet() = context.getSystemService(NotificationManager::class.java).isNotificationPolicyAccessGranted
 
     val listener = ComponentName(context, Notices::class.java)
     fun mayListen() = context.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(listener)

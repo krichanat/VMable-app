@@ -21,6 +21,8 @@ const INTERFACE = `<node><interface name="com.vmable.Together">
     <arg type="ay" direction="in" name="icon"/><arg type="x" direction="in" name="seconds"/>
   </method>
   <method name="Close"><arg type="s" direction="in" name="key"/></method>
+  <method name="Brightness"><arg type="d" direction="in" name="value"/></method>
+  <method name="SetQuiet"><arg type="b" direction="in" name="on"/></method>
   <method name="Open"><arg type="s" direction="in" name="uri"/></method>
   <method name="Press"><arg type="u" direction="in" name="id"/><arg type="i" direction="in" name="action"/></method>
   <method name="Dismiss"><arg type="u" direction="in" name="id"/></method>
@@ -52,12 +54,16 @@ export class Together {
         Main.messageTray.connectObject('source-added', (_, source) => this._listen(source),
             'source-removed', (_, source) => source.disconnectObject(this), this);
 
+        this._banners = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+        this._banners.connectObject('changed::show-banners', () => this._tell('Quiet', '(b)', [!this._banners.get_boolean('show-banners')]), this);
+
         this._object = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
         this._object.export(Gio.DBus.session, '/com/vmable/Together');
     }
 
     destroy() {
         this._object.unexport();
+        this._banners.disconnectObject(this);
         global.display.get_selection().disconnectObject(this);
         Main.messageTray.disconnectObject(this);
         for (const source of Main.messageTray.getSources()) source.disconnectObject(this);
@@ -79,6 +85,16 @@ export class Together {
         });
     }
     DismissAsync([id], call) { return this._do(call, () => this._ubuntu.get(id)?.notification.destroy(DISMISSED)); }
+    SetQuietAsync([on], call) { return this._do(call, () => this._banners.set_boolean('show-banners', !on)); }
+    /** Android's slider has moved: GNOME's goes along, without the bar that it shows for its own. */
+    BrightnessAsync([value], call) {
+        return this._do(call, () => {
+            const manager = Main.brightnessManager;
+            if (!manager.globalScale) return;
+            manager._showOSD = () => {};
+            try { manager.globalScale.value = value; } finally { delete manager._showOSD; }
+        });
+    }
     OpenAsync([uri], call) {
         return this._do(call, () => {
             const scheme = GLib.uri_parse_scheme(uri);

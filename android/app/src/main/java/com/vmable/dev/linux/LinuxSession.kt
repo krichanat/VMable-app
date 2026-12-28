@@ -59,6 +59,7 @@ class LinuxSession(val context: Context, private val loginPage: Boolean = false,
     val cameras = Cameras(this)
     /** The clipboard, notifications, files and links. */
     val together = Together(this)
+    val mapping = Mapping(this)
     val androidApps = AndroidApps(this) { together.folder(it) }
 
     /**
@@ -168,7 +169,7 @@ class LinuxSession(val context: Context, private val loginPage: Boolean = false,
     }
 
     /** From GNOME's slider. */
-    fun setBrightness(value: Int) { brightness.value = value.coerceIn(0, 1000) }
+    fun setBrightness(value: Int) { if (!together.setBrightness(value)) brightness.value = value.coerceIn(0, 1000) }
 
     /** What a small command prints in Ubuntu; null if it fails or takes too long. */
     fun output(vararg command: String): String? = runCatching {
@@ -197,7 +198,7 @@ class LinuxSession(val context: Context, private val loginPage: Boolean = false,
         val session = Bus("$root/run/user/${android.os.Process.myUid()}/bus", "session").also { buses += it }
         val login = Login(this); val gnome = GnomeSession(this); val discovery = Discovery(this); val bluetooth = Bluetooth(this)
         for (s in listOf(login, gnome, DisplayManager(this, login), Policy(), Priorities(), Machine(this), Accounts(this), Battery(this, bluetooth), PowerProfiles(this), Networks(this),
-            bluetooth, Sound(this), cameras, VideoChip(this), Geo(this), Usage(this), Drives(this), together, androidApps, Media(this, androidApps), text, discovery, Rest(this, discovery::quit, login) { login.inhibited() || gnome.inhibited() })) {
+            bluetooth, Sound(this), cameras, VideoChip(this), Geo(this), Usage(this), Drives(this), together, mapping, androidApps, Media(this, androidApps), text, discovery, Rest(this, discovery::quit, login) { login.inhibited() || gnome.inhibited() })) {
             runCatching { s.start(system, session); running += s }
                 .onFailure { Log.w(TAG, "${s.javaClass.simpleName} did not start", it) }
         }

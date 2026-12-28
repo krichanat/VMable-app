@@ -3,7 +3,7 @@
 # code that sends its fingers (cpp/screen.cpp) are taken out of their files and put together here. Needs libinput10 only.
 R=$(cd "$(dirname "$0")/../.." && pwd); W=$(mktemp -d); trap 'rm -r "$W"' EXIT
 sed -n '/^\/\* ---- input devices/,/^\/\* ---- what the compositor/p' "$R/native/kms/vmable-kms.c" | sed '$d' >"$W/device.inc"
-sed -n '/^    \/\/ All fingers on the touchpad/,/^    }$/p;/^    int padFingers/,/^    }$/p;/^    static float pad[XY]/p;/^    bool placePad/,/^    }$/p;/^    void flushPad/,/^    }$/p;/^    bool followPad/,/^    }$/p;/^    struct Pad {/p;/^    bool padClick/p' "$R/android/app/src/main/cpp/screen.cpp" >"$W/fingers.inc"
+sed -n '/^    \/\/ All fingers on the touchpad/,/^    }$/p;/^    int padFingers/,/^    }$/p;/^    static float pad[XY]/p;/^    bool placePad/,/^    }$/p;/^    void flushPad/,/^    }$/p;/^    bool followPad/,/^    }$/p;/^    struct Pad {/p;/^    bool padClick/p;/^    int64_t padShown/p' "$R/android/app/src/main/cpp/screen.cpp" >"$W/fingers.inc"
 cat >"$W/device.c" <<'C'
 #define _GNU_SOURCE
 #include <errno.h>
@@ -165,6 +165,17 @@ int main() {
         printf("     0.5: %.2f of the way, 2.0: %.2f\n", far[1] / far[0], far[2] / far[0]);
         got.count = 0; check(std::abs(far[1] / far[0] - .5) < .1 && std::abs(far[2] / far[0] - 2) < .3, "the setting counts");
     }
+    // What input/TouchMapper.kt makes of one finger that flicks: 12 mm in 24 ms, told when it is over
+    {
+        int ids[2] = {0, 1}; float xy[4]; const int64_t t0 = nowNs() - 30'000'000;
+        auto at = [&](double mm, double ms, bool now) { for (int k = 0; k < 2; k++) xy[2 * k] = .42f + .16f * k, xy[2 * k + 1] = .3f + mm / 65; app.touchpad(ids, xy, 2, false, t0 + int64_t(ms * 1e6), now); };
+        at(0, 0, false); for (int i = 1; i <= 5; i++) at(.4 * i, i, true);
+        for (int i = 1; i <= 3; i++) at(2 + 4 * i, 8 * i, true);
+        app.touchpad(ids, xy, 0, false, t0 + 30'000'000); read(300);
+        printf("     steps:"); for (double d : got.steps) printf(" %.1f", d); puts("");
+        for (double d : got.steps) if (d < 0) failed++, puts("FAIL a flick: a step back");
+        check(std::abs(got.sy) > 60 && got.steps.size() >= 4 && !got.press && got.x == 0, "a flick");
+    }
     go(3, 30, 0, 300);          read(300); check(got.begin == 1 && got.end == 1 && got.count == 3 && got.gx > 100, "three fingers sideways");
     go(4, 25, 0, 300);          read(300); check(got.begin == 1 && got.end == 1 && got.count == 4, "four fingers sideways");
     go(1, 0, 0, 120, true);     read(300); check(got.press == 1 && got.release == 1, "pressed until it clicks");
@@ -172,7 +183,8 @@ int main() {
     return failed;
 }
 C
-I="-I$R/android/app/src/main/cpp -I$R/native/kms -I$R/third_party/src/ubuntu/libinput/src -I$W"
+mkdir "$W/wl"; ln -s "$R"/vm/native/sysroot/usr/include/wayland-*.h "$W/wl"
+I="-I$W/wl -I$R/android/app/src/main/cpp -I$R/native/kms -I$R/third_party/src/ubuntu/libinput/src -I$W"
 L=$(ldconfig -p | awk '/libinput.so.10 /{print $NF; exit}')
 G=$(pkg-config --cflags --libs gio-2.0)
-gcc -w $I -c "$W/device.c" -o "$W/device.o" && gcc -w -fPIC -c "$R/native/kms/scroll-speed.c" -o "$W/speed.o" && g++ -std=c++20 -w $I -rdynamic "$W/test.cpp" "$W/device.o" "$W/speed.o" "$L" $G -o "$W/test" -Wl,--allow-shlib-undefined && timeout 30 "$W/test"
+gcc -w $I -c "$W/device.c" -o "$W/device.o" && gcc -w $I -fPIC -c "$R/native/kms/scroll-speed.c" -o "$W/speed.o" && g++ -std=c++20 -w $I -rdynamic "$W/test.cpp" "$W/device.o" "$W/speed.o" "$L" $G -o "$W/test" -Wl,--allow-shlib-undefined && timeout 30 "$W/test"

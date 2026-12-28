@@ -46,6 +46,9 @@ class VmableApp : Application() {
     lateinit var password: com.vmable.dev.linux.Password
         private set
 
+    lateinit var touchMaps: com.vmable.dev.input.TouchMaps
+        private set
+
     override fun onCreate() {
         super.onCreate()
         repo = VmRepository(this)
@@ -62,6 +65,7 @@ class VmableApp : Application() {
         languages = com.vmable.dev.linux.Languages(this)
         sharing = com.vmable.dev.linux.Sharing(this)
         password = com.vmable.dev.linux.Password(this)
+        touchMaps = com.vmable.dev.input.TouchMaps(this)
         controller.scope.launch(Dispatchers.IO) {
             reports.load()      // first: no machine can start before the list of them is there
             repo.load()
