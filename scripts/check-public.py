@@ -4,7 +4,7 @@
   scripts/check-public.py
 
 Looks at the files of the working tree that Git has or would take: private paths, addresses and keys; links to files that are not
-there; files too large; words in the app that lack a translation; and labels in skills/ ("English" / "ไทย") that the app does not have.
+there; files too large; words in the app that lack a translation; and labels in the skills ("English" / "ไทย") that the app does not have.
 """
 import ipaddress, re, subprocess, sys
 from pathlib import Path
@@ -72,7 +72,7 @@ for name in filter(None, names.split("\0")):
 en, th = words("values"), words("values-th")
 problems += [f"values-th: {k} is missing" for k, (_, translate) in en.items() if translate and k not in th]
 pairs = 0
-for file in sorted((ROOT / "skills").glob("claude_*.md")):
+for file in [ROOT / "claude_auto_install.md", *sorted((ROOT / "skills").glob("claude_*.md"))]:
     for a, b in re.findall(r'"([^"\n]+)" / "([^"\n]+)"', file.read_text()):
         if (a, b) == ("English", "Thai"):
             continue
@@ -80,5 +80,5 @@ for file in sorted((ROOT / "skills").glob("claude_*.md")):
         if not any(fits(t, a) and fits(th.get(k, (t,))[0], b) for k, (t, _) in en.items()):
             problems.append(f'{file.relative_to(ROOT)}: the app has no "{a}" / "{b}"')
 
-print("\n".join(problems) or f"nothing found; {pairs} labels in skills/ are as in the app")
+print("\n".join(problems) or f"nothing found; {pairs} labels in the skills are as in the app")
 sys.exit(bool(problems))

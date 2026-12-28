@@ -70,7 +70,7 @@ that exists.
 | `scripts/` | Build scripts (`build-qemu.sh`, `build-gpu.sh`, `build-firmware.sh`, ...) and PC test scripts |
 | `firmware/` | EDK2 UEFI for aarch64 (code/vars) |
 | `guest/` | Unattended setup files for Windows and Ubuntu (`guest/linux/user-data` = autoinstall) |
-| `skills/` | Instructions for Claude, for people who install or set up VMable |
+| `claude_auto_install.md`, `skills/` | Instructions for Claude, for people who install or set up VMable |
 
 **Languages / frameworks**
 - App: Kotlin 2.4 + Jetpack Compose with Material 3 (Expressive). AGP 9.5.3, minSdk 33, targetSdk 37.

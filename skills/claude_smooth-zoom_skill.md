@@ -47,7 +47,7 @@ adb shell rm /sdcard/vmable-ui.xml
 
 ## 1. Is there something to calibrate?
 
-You need VMable with Ubuntu set up (otherwise use `claude_auto_install.md`) and a connected device.
+You need VMable with Ubuntu set up (otherwise use `claude_auto_install.md` (in the main folder of the repository)) and a connected device.
 
 Open VMable: `adb shell am start -n com.vmable.dev/.MainActivity`. Tap "Settings" / "การตั้งค่า", then "Camera" / "กล้อง".
 

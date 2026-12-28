@@ -5,7 +5,7 @@ description: Changes how VMable's Ubuntu looks, with mouse pointers, icon themes
 
 # Pointers, icons, GNOME extensions and language
 
-VMable must be installed and Ubuntu set up. If not, use `claude_auto_install.md`.
+VMable must be installed and Ubuntu set up. If not, use `claude_auto_install.md` (in the main folder of the repository).
 
 If you run *inside* Ubuntu on the device, skip the part about the screen: use `vmable-look` below.
 

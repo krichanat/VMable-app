@@ -44,7 +44,7 @@ adb shell "dumpsys package com.vmable.dev | grep versionName"
 curl -s "https://api.github.com/repos/krichanat/VMable-app/releases?per_page=1"
 ```
 
-If they are the same, say so and stop. If VMable is not installed, use `claude_auto_install.md`. Read the release notes and tell the person in a few sentences what is new and what is known not to work.
+If they are the same, say so and stop. If VMable is not installed, use `claude_auto_install.md` (in the main folder of the repository). Read the release notes and tell the person in a few sentences what is new and what is known not to work.
 
 Offer to back up what matters first: in Ubuntu's Files, copy it to the drive *Android* or to a USB drive.
 

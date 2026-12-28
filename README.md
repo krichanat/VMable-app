@@ -29,8 +29,10 @@ VMable คือแอป Android ที่เอา **Ubuntu Desktop 26.10 ต�
 **ต้องมี:** Android 13 ขึ้นไป, ชิป Snapdragon ที่มี GPU Adreno ซีรีส์ 600 ขึ้นไป, ที่ว่างประมาณ 10 GB
 ส่วน GPU Mali อยู่ในขั้นทดลอง ลองแล้วเครื่องเดียวคือ OPPO Pad 3 ใช้ได้แต่ **ยังไม่ลื่นเท่าที่ควร** ([ผลทดสอบ](#oppo-pad-3-test-results)) ต้องใช้ v0.1.3 ขึ้นไป
 
-**วิธีลงที่ง่ายที่สุด:** ลากไฟล์ [`skills/claude_auto_install.md`](skills/claude_auto_install.md) ใส่ [Claude Code](https://code.claude.com/docs) บนคอม
+**วิธีลงที่ง่ายที่สุด:** ลากไฟล์ [`claude_auto_install.md`](claude_auto_install.md) ใส่ [Claude Code](https://code.claude.com/docs) บนคอม
 มันจะบอกว่าต้องเสียบสายตอนไหนและกดอะไร แล้วลงให้จนเข้าหน้า Ubuntu มีไฟล์แบบนี้สำหรับลงแอป แต่งหน้าตา และ calibrate ซูมด้วย ([ทั้งหมด](skills/README.md))
+
+**ทำอะไรได้บ้าง:** ดู[รายการฟังก์ชันทั้งหมด](docs/features.md) แยกเป็นสิ่งที่ใช้ได้ สิ่งที่สร้างเอง และสิ่งที่ทำให้ทำงานร่วมกับ Ubuntu
 
 **ลงเอง**
 1. ลง APK จากหน้า [Releases](https://github.com/krichanat/VMable-app/releases) แล้วเปิดแอป กด **ติดตั้ง Ubuntu** เลือกขนาดดิสก์กับแอปที่อยากได้ แล้วกด **ดาวน์โหลด**
@@ -129,7 +131,7 @@ show the one before it for too long; fewer is better. Short runs of a few second
 
 ### With Claude
 
-Drag [`skills/claude_auto_install.md`](skills/claude_auto_install.md) into [Claude Code](https://code.claude.com/docs) on a computer. It checks whether the
+Drag [`claude_auto_install.md`](claude_auto_install.md) into [Claude Code](https://code.claude.com/docs) on a computer. It checks whether the
 device can run VMable, says when to plug the cable in and what to tap, installs everything, starts Ubuntu, and suggests what to add.
 There are [more files like it](skills/README.md) for apps, themes, the camera, updates and problems.
 
